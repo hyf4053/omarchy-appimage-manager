@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "local.appimage-manager",
+  "name": "AppImage Manager",
+  "version": "0.1.1",
+  "author": "Omarchy community",
+  "license": "MIT",
+  "category": "System",
+  "description": "Install AppImages the Omarchy way: one window, a theme-coloured particle animation, a launcher in the app menu, and a remover that tells you exactly what is left behind.",
+  "homepage": "https://github.com/omarchy/omarchy-appimage-manager",
+  "kinds": [
+    "panel",
+    "service"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "panel": "panel/Panel.qml",
+    "service": "service/Service.qml"
+  }
+}

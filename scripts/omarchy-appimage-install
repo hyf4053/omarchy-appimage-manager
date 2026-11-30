@@ -1,0 +1,30 @@
+#!/bin/bash
+
+# omarchy:summary=Open the AppImage install panel for a bundle (double-click target)
+# omarchy:args=<path-to-AppImage>
+#
+# The desktop handler the MIME association points at. It never runs the bundle:
+# it asks the running shell to summon the manager's panel with the file, so the
+# install flow is the same whether it started from a double-click or the menu.
+
+set -euo pipefail
+
+PATH_IMAGE="${1:-}"
+if [[ -z $PATH_IMAGE ]]; then
+  echo "Usage: omarchy-appimage-install <path-to-AppImage>" >&2
+  exit 1
+fi
+[[ -f $PATH_IMAGE ]] || { echo "omarchy-appimage-install: not a file: $PATH_IMAGE" >&2; exit 1; }
+PATH_IMAGE=$(readlink -f "$PATH_IMAGE")
+
+# The shell already holds the panel plugin; hand it the path as JSON so the
+# QML side never has to quote a filename into a shell command of its own.
+payload=$(jq -cn --arg path "$PATH_IMAGE" '{path:$path}')
+
+if omarchy-shell shell toggle local.appimage-manager "$payload" >/dev/null 2>&1; then
+  exit 0
+fi
+
+# No running shell (a TUI session, or the shell is restarting): fall back to
+# the CLI so the double-click still does something useful.
+exec appimage-manager install "$PATH_IMAGE"

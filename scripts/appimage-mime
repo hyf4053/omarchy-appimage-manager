@@ -1,0 +1,291 @@
+#!/bin/bash
+
+# omarchy:summary=Register or unregister the AppImage desktop and menu integration
+# omarchy:args=[register|unregister|status]
+#
+# Two user-level integrations that cannot live inside the QML plugin:
+#
+#  1. A desktop file owning the AppImage types, so a double-click in the file
+#     manager summons the manager's panel instead of running the bundle.
+#
+#     Why a private MIME type: file managers decide whether a double-click
+#     launches a file as a program with g_content_type_can_be_executable(),
+#     which is true for any type that descends from application/x-executable.
+#     shared-mime-info makes application/vnd.appimage such a subclass, so an
+#     executable bundle is run directly and the association is never consulted.
+#     Defining our own type with the same filename glob and magic, but no
+#     executable ancestor, makes the file manager open it with the handler.
+#     The standard type stays in the list too, for the non-executable case and
+#     for other applications.
+#
+#  2. A "Remove > AppImage" row in the Omarchy menu that opens the manager, so
+#     installed bundles can be uninstalled without remembering an IPC command.
+#     The menu has a single extension file, so the row is merged into it between
+#     markers and removed again by unregister.
+
+set -euo pipefail
+
+PLUGIN_DIR="${APPIMAGE_MANAGER_PLUGIN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+MIME_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/mime"
+MIME_PACKAGE="$MIME_DIR/packages/omarchy-appimage.xml"
+MIME_TYPE="application/x-omarchy-appimage"
+HANDLER="$DESKTOP_DIR/omarchy-appimage-install.desktop"
+MENU_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/extensions/omarchy-menu.jsonc"
+
+fail() { printf 'appimage-mime: %s\n' "$*" >&2; exit 1; }
+
+write_mime_package() {
+  mkdir -p "$MIME_DIR/packages"
+  cat >"$MIME_PACKAGE" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-omarchy-appimage">
+    <comment>AppImage application bundle</comment>
+    <!-- Higher-priority filename and magic matches win over
+         application/vnd.appimage, so this non-executable type is what the
+         desktop sees for an AppImage. -->
+    <glob pattern="*.AppImage" weight="100"/>
+    <glob pattern="*.appimage" weight="100"/>
+    <magic priority="100">
+      <match value="ELF" type="string" offset="1">
+        <match value="0x41" type="byte" offset="8">
+          <match value="0x49" type="byte" offset="9">
+            <match value="0x02" type="byte" offset="10"/>
+          </match>
+        </match>
+      </match>
+    </magic>
+  </mime-type>
+</mime-info>
+XML
+  update-mime-database "$MIME_DIR" >/dev/null 2>&1 || true
+}
+
+write_handler() {
+  mkdir -p "$DESKTOP_DIR"
+  {
+    printf '[Desktop Entry]\n'
+    printf 'Type=Application\n'
+    printf 'Name=Install AppImage\n'
+    printf 'Comment=Install this AppImage into the app menu\n'
+    printf 'Exec=omarchy-appimage-install %%f\n'
+    printf 'Icon=application-x-executable\n'
+    printf 'Terminal=false\n'
+    printf 'NoDisplay=true\n'
+    printf 'MimeType=application/x-omarchy-appimage;application/vnd.appimage;application/x-iso9660-appimage;\n'
+    printf 'X-AppImage-Manager=true\n'
+  } >"$HANDLER"
+  chmod 644 "$HANDLER"
+  update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+}
+
+# Merge or remove the Remove-menu row without disturbing the rest of the user's
+# extension file (comments included). Markers make it idempotent and removal
+# exact; the row only shows while the plugin exists and something is installed.
+edit_menu() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$MENU_FILE" "$1" <<'PY'
+import json, os, re, sys, tempfile
+
+path, mode = sys.argv[1], sys.argv[2]
+START = "// >>> local.appimage-manager"
+END = "// <<< local.appimage-manager"
+KEY = "remove.appimage"
+
+row = {
+    "icon": "\U000f03d3",
+    "label": "AppImage",
+    "when": ("[[ -d $HOME/.config/omarchy/plugins/local.appimage-manager ]] && "
+             "jq -e '.apps | length > 0' $HOME/.local/share/appimage-manager/index.json "
+             ">/dev/null 2>&1"),
+    "action": "omarchy-shell shell summon local.appimage-manager '{}'",
+}
+
+
+def strip_full_line_comments(text):
+    return "\n".join("" if line.lstrip().startswith("//") else line
+                     for line in text.split("\n"))
+
+
+def root_braces(text):
+    """Indexes of the root object's braces, ignoring strings and // comments."""
+    depth = 0
+    open_i = close_i = None
+    in_string = escaped = in_comment = False
+    for i, ch in enumerate(text):
+        if in_comment:
+            if ch == "\n":
+                in_comment = False
+            continue
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == "/" and i + 1 < len(text) and text[i + 1] == "/":
+            in_comment = True
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            if open_i is None:
+                open_i = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if open_i is not None and depth == 0:
+                close_i = i
+                break
+    if open_i is None or close_i is None:
+        raise ValueError("no root object")
+    return open_i, close_i
+
+
+def parses_like_menu(text):
+    stripped = re.sub(r"^\s*//[^\n]*(\n|$)", "", text, flags=re.M)
+    stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
+    if not stripped.strip():
+        return True
+    try:
+        parsed = json.loads(stripped)
+    except Exception:
+        return False
+    return isinstance(parsed, dict)
+
+
+def remove_block(text):
+    start = text.find(START)
+    if start < 0:
+        return text
+    end = text.find(END, start)
+    if end < 0:
+        return text
+    line_start = text.rfind("\n", 0, start) + 1
+    marker_end = text.find("\n", start)
+    marker_line = text[start:marker_end if marker_end >= 0 else len(text)]
+    added_separator = "sep=1" in marker_line
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end + 1
+    head, tail = text[:line_start], text[line_end:]
+    if added_separator:
+        head_stripped = head.rstrip()
+        if head_stripped.endswith(","):
+            head = head_stripped[:-1] + "\n"
+    return head + tail
+
+
+try:
+    original = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+except OSError:
+    sys.exit(0)
+
+text = remove_block(original)
+if mode == "register":
+    if not text.strip():
+        text = "{\n}\n"
+    try:
+        open_i, close_i = root_braces(text)
+    except ValueError:
+        sys.stderr.write("appimage-mime: menu file is not a JSON object; leaving it alone\n")
+        sys.exit(0)
+    significant = strip_full_line_comments(text[open_i + 1:close_i]).strip()
+    separator = "" if not significant or significant.endswith(",") else ","
+    block = (f"  {START}{' sep=1' if separator else ''}\n"
+             f"  {json.dumps(KEY)}: {json.dumps(row, ensure_ascii=False)},\n"
+             f"  {END}\n")
+    head = text[:close_i].rstrip()
+    text = head + separator + "\n" + block + text[close_i:]
+    if not parses_like_menu(text):
+        sys.stderr.write("appimage-mime: could not add the menu row safely; leaving the menu alone\n")
+        sys.exit(0)
+elif mode != "unregister":
+    sys.exit(2)
+
+if text == original:
+    sys.exit(0)
+
+os.makedirs(os.path.dirname(path), exist_ok=True)
+fd, tmp = tempfile.mkstemp(prefix=".omarchy-menu-", dir=os.path.dirname(path))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+}
+
+register() {
+  # The private type is what makes an executable bundle open the handler.
+  write_mime_package
+  write_handler
+  edit_menu register
+  # A user-level association wins over the bundled one without needing root.
+  local mimeapps="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
+  mkdir -p "$(dirname "$mimeapps")"
+  if [[ ! -f $mimeapps ]]; then
+    printf '[Default Applications]\n' >"$mimeapps"
+  elif ! grep -q '^\[Default Applications\]' "$mimeapps"; then
+    printf '\n[Default Applications]\n' >>"$mimeapps"
+  fi
+
+  for mime in "$MIME_TYPE" application/vnd.appimage application/x-iso9660-appimage; do
+    if grep -q "^${mime}=" "$mimeapps"; then
+      sed -i "s|^${mime}=.*|${mime}=omarchy-appimage-install.desktop;|" "$mimeapps"
+    else
+      # Insert directly under the [Default Applications] header so the key
+      # lands in the right group rather than at the end of another one.
+      awk -v line="${mime}=omarchy-appimage-install.desktop;" '
+        /^\[Default Applications\]$/ && !done { print; print line; done=1; next }
+        { print }
+      ' "$mimeapps" >"$mimeapps.tmp" && mv "$mimeapps.tmp" "$mimeapps"
+    fi
+  done
+
+  update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+  printf '{"ok":true,"handler":"%s","type":"%s"}\n' "$HANDLER" "$MIME_TYPE"
+}
+
+unregister() {
+  local mimeapps="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
+  if [[ -f $mimeapps ]]; then
+    sed -i "\|^${MIME_TYPE}=omarchy-appimage-install\.desktop;$|d
+            \|^application/vnd\.appimage=omarchy-appimage-install\.desktop;$|d
+            \|^application/x-iso9660-appimage=omarchy-appimage-install\.desktop;$|d" "$mimeapps"
+  fi
+  if [[ -f $MIME_PACKAGE ]]; then
+    rm -f "$MIME_PACKAGE"
+    update-mime-database "$MIME_DIR" >/dev/null 2>&1 || true
+  fi
+  rm -f "$HANDLER"
+  edit_menu unregister
+  update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+  printf '{"ok":true,"unregistered":true}\n'
+}
+
+status() {
+  local mimeapps="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
+  local handler=0 assoc=0 type=0 menu=0
+  [[ -f $HANDLER ]] && handler=1
+  if [[ -f $mimeapps ]] && grep -q 'omarchy-appimage-install.desktop' "$mimeapps"; then
+    assoc=1
+  fi
+  [[ -f $MIME_PACKAGE ]] && type=1
+  if [[ -f $MENU_FILE ]] && grep -q 'local.appimage-manager' "$MENU_FILE"; then
+    menu=1
+  fi
+  printf '{"handler":%s,"associated":%s,"privateType":%s,"menuRow":%s,"desktop":"%s"}\n' \
+    "$handler" "$assoc" "$type" "$menu" "$HANDLER"
+}
+
+case "${1:-status}" in
+  register) register ;;
+  unregister) unregister ;;
+  status) status ;;
+  *) fail "usage: appimage-mime [register|unregister|status]" ;;
+esac

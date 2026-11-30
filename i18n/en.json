@@ -1,0 +1,30 @@
+{
+  "list.title": "AppImages",
+  "list.empty": "No AppImages installed yet. Double-click a .AppImage file to install it, or run appimage-manager install <path>.",
+  "list.count": {
+    "one": "%1 app",
+    "other": "%1 apps"
+  },
+  "list.remove": "Remove",
+  "install.title": "Install AppImage",
+  "install.body": "Add %1 to your app menu?",
+  "install.hint": "The bundle is copied into the manager's own directory, and a launcher plus an icon are created for it. You can launch it from the app menu, the dock, or a desktop shortcut.",
+  "install.confirm": "Install",
+  "install.working": "Unpacking the bundle and building its launcher…",
+  "install.success": "%1 is in your app menu.",
+  "install.missing": "No installed apps yet.",
+  "remove.title": "Remove AppImage",
+  "remove.body": "Remove %1 from your app menu?",
+  "remove.working": "Removing the app and cleaning up…",
+  "remove.residualIntro": "This app also left %1 items of its own data:",
+  "remove.confirm": "Remove",
+  "remove.keep": "Remove, keep data",
+  "remove.deleteAll": "Remove everything",
+  "remove.success": "%1 has been removed.",
+  "remove.keptNotice": "The data left behind is recorded. Run appimage-manager prune to clean it up later.",
+  "done.title": "Done",
+  "common.cancel": "Cancel",
+  "common.close": "Close",
+  "error.installFailed": "Install failed.",
+  "error.removeFailed": "Removal failed."
+}
