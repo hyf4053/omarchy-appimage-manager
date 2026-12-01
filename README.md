@@ -134,6 +134,12 @@ directly and the association is never consulted. The plugin registers
 priority and no executable ancestor, so Files goes through the handler. The
 standard type stays associated for bundles that aren't executable.
 
+Registering writes one association into `~/.config/mimeapps.list`. It always
+points its own `application/x-omarchy-appimage` type at the handler, and it
+fills in `application/vnd.appimage` and `application/x-iso9660-appimage` only
+when those keys are absent. If you already chose another tool for a standard
+AppImage type, that choice is left alone.
+
 ## Uninstall
 
 Removing just the plugin leaves installed AppImages working:
@@ -270,6 +276,11 @@ shared-mime-info 把 `application/vnd.appimage` 声明成
 不会被查询。插件用同样的 glob 和 magic，但优先级更高、且不继承可执行类型的
 `application/x-omarchy-appimage`，这样文件管理器就会走关联。不可执行的包体仍然
 沿用标准类型。
+
+注册时只往 `~/.config/mimeapps.list` 写一条关联。它总是把自有的
+`application/x-omarchy-appimage` 指向处理器，而
+`application/vnd.appimage`、`application/x-iso9660-appimage` 这两个标准类型
+只在原本没有设置时才补上；你之前为它们选了别的工具，那个选择不会被改掉。
 
 ## 卸载
 

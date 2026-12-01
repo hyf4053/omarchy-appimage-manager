@@ -244,7 +244,14 @@ register() {
 
   for mime in "$MIME_TYPE" application/vnd.appimage application/x-iso9660-appimage; do
     if grep -q "^${mime}=" "$mimeapps"; then
-      sed -i "s|^${mime}=.*|${mime}=omarchy-appimage-install.desktop;|" "$mimeapps"
+      # The private type is the one this plugin defines, so it is ours to
+      # point at the handler. The standard AppImage types may already be a
+      # choice the user made (another manager, a script of their own), and
+      # silently taking those over would overwrite their configuration. Only
+      # fill those in when they are unset, which the else branch does.
+      if [[ $mime == "$MIME_TYPE" ]]; then
+        sed -i "s|^${mime}=.*|${mime}=omarchy-appimage-install.desktop;|" "$mimeapps"
+      fi
     else
       # Insert directly under the [Default Applications] header so the key
       # lands in the right group rather than at the end of another one.
