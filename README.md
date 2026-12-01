@@ -15,6 +15,31 @@ edges of the screen into the icon, or burst out of it.
 
 English | [中文](#中文)
 
+## Screenshots
+
+![Install confirmation](docs/preview/01-install-confirm.png)
+
+The install confirmation that opens when you double-click a bundle or hand one
+to the panel.
+
+![Install complete](docs/preview/02-install-done.png)
+
+Once the shards settle, the done page names the app and confirms it is in the
+app menu.
+
+![Managed apps list](docs/preview/03-app-list.png)
+
+The list every managed bundle appears in, with its name and comment.
+
+![Remove confirmation](docs/preview/04-remove-confirm.png)
+
+Removal shows the data the app left behind, sizes included, and offers to keep
+it or delete it.
+
+![Omarchy menu entry](docs/preview/05-menu-entry.png)
+
+The **Remove → AppImage** row the plugin adds to the Omarchy menu.
+
 ## Install
 
 You need Omarchy with Quickshell. `jq`, `curl`, `file`, `update-mime-database`,
