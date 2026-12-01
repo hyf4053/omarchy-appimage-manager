@@ -42,9 +42,17 @@ The **Remove → AppImage** row the plugin adds to the Omarchy menu.
 
 ## Install
 
-You need Omarchy with Quickshell. `jq`, `curl`, `file`, `update-mime-database`,
-`update-desktop-database` and `gtk-update-icon-cache` all ship with Omarchy
-already, so there's nothing extra to install.
+You need Omarchy with Quickshell, plus `unsquashfs` from `squashfs-tools`. The
+manager reads a bundle's metadata straight out of its squashfs image instead of
+running it, and `unsquashfs` is the only thing trusted with that untrusted
+input:
+
+```bash
+sudo pacman -S squashfs-tools
+```
+
+`jq`, `curl`, `file`, `update-mime-database`, `update-desktop-database` and
+`gtk-update-icon-cache` all ship with Omarchy already.
 
 ```bash
 omarchy plugin add <git-url> --enable
@@ -124,6 +132,28 @@ IPC: `open`, `close`, `toggle`, `list`, `install <path>`, `remove <slug>`, e.g.
 - MIME files: `~/.local/share/mime/packages/omarchy-appimage.xml`, `~/.local/share/applications/omarchy-appimage-install.desktop`, `~/.config/mimeapps.list`
 - Menu entry: a managed block in `~/.config/omarchy/extensions/omarchy-menu.jsonc`
 
+## Trust boundaries
+
+An AppImage is an ELF stub with a squashfs image appended, and the stub is
+arbitrary executable code. Installing a bundle must never run it, so the
+manager reads everything it needs — the `.desktop` entry, the icon — out of the
+squashfs image with `unsquashfs`. The bundle only runs when you launch it from
+the menu, which is the point at which you have asked for it to run.
+
+Everything embedded in a bundle is treated as hostile:
+
+- `StartupWMClass` is accepted only as a single safe path component. A value
+  with `/`, `\`, `..`, a leading `-`, whitespace or control characters is
+  discarded rather than used as a directory name.
+- Residual-data paths are canonicalized with `realpath` and kept only when the
+  parent is one of the manager's known roots and the entry is named after this
+  app. Before any recursive delete the path is validated again, so a tampered
+  `index.json` cannot point a removal at an unrelated directory.
+- `unsquashfs` runs under a memory and wall-clock limit, so a malformed image
+  cannot hang the panel or exhaust memory.
+- An extracted icon is checked against its claimed type before it reaches the
+  icon cache.
+
 ## Why a private MIME type
 
 File managers use `g_content_type_can_be_executable()` to decide whether a
@@ -191,9 +221,16 @@ MIT, see [LICENSE](LICENSE).
 
 ## 安装
 
-需要 Omarchy + Quickshell。`jq`、`curl`、`file`、`update-mime-database`、
-`update-desktop-database`、`gtk-update-icon-cache` 都是 Omarchy 自带的，不用
-另外装。
+需要 Omarchy + Quickshell，另外需要 `squashfs-tools` 提供的 `unsquashfs`。
+插件直接从 squashfs 镜像里读取包体元数据，不会执行包体，`unsquashfs` 是唯一
+被用来处理这份不可信输入的工具：
+
+```bash
+sudo pacman -S squashfs-tools
+```
+
+`jq`、`curl`、`file`、`update-mime-database`、`update-desktop-database`、
+`gtk-update-icon-cache` 都是 Omarchy 自带的，不用另外装。
 
 ```bash
 omarchy plugin add <git-url> --enable
@@ -267,6 +304,23 @@ IPC 支持 `open`、`close`、`toggle`、`list`、`install <路径>`、`remove <
 - CLI 软链：`~/.local/bin/appimage-manager`、`~/.local/bin/omarchy-appimage-install`
 - MIME 文件：`~/.local/share/mime/packages/omarchy-appimage.xml`、`~/.local/share/applications/omarchy-appimage-install.desktop`、`~/.config/mimeapps.list`
 - 菜单项：`~/.config/omarchy/extensions/omarchy-menu.jsonc` 里的标记块
+
+## 信任边界
+
+AppImage 是一段 ELF 桩程序后面拼一个 squashfs 镜像，桩程序就是任意可执行代码。
+安装过程绝不能执行它，所以插件需要的信息——`.desktop` 条目、图标——全部用
+`unsquashfs` 直接从 squashfs 镜像里读。包体只在你从菜单点击启动时才会运行，
+那时才是你主动要求它跑。
+
+包体里的一切都按不可信处理：
+
+- `StartupWMClass` 只在它是单个安全路径分量时才接受。含 `/`、`\`、`..`、
+  以 `-` 开头、含空白或控制字符的值直接丢弃，不会当作目录名使用。
+- 残留数据路径会用 `realpath` 规范化，只有父目录属于插件已知根目录、且条目名
+  就是本应用的名字时才保留。每次递归删除前还会再校验一次，所以被篡改的
+  `index.json` 无法把删除指向无关目录。
+- `unsquashfs` 运行在内存和超时限制下，畸形镜像既不能卡住面板也不能吃光内存。
+- 提取出来的图标在进入图标缓存前会按声称的类型校验。
 
 ## 为什么要自建一个 MIME 类型
 

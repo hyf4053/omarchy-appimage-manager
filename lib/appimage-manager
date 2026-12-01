@@ -35,6 +35,105 @@ need() {
 
 for command in jq curl file; do need "$command"; done
 
+# Bundle metadata is read with a squashfs parser, never by running the bundle.
+# An AppImage is an ELF stub with a squashfs image appended, and the stub is
+# arbitrary executable code: running it to learn the app's name would execute
+# whatever the file came with. unsquashfs only reads, so it is the one thing
+# trusted with untrusted input here.
+SQUASHFS_TOOL="${APPIMAGE_MANAGER_UNSQUASHFS:-unsquashfs}"
+[[ -x $SQUASHFS_TOOL ]] || command -v "$SQUASHFS_TOOL" >/dev/null 2>&1 \
+  || fail "required command not found: unsquashfs (install squashfs-tools)"
+
+# Metadata is read from untrusted archives, so every read is bounded: the
+# parser gets a small memory budget and a wall-clock limit so a malformed or
+# adversarial image cannot hang the panel or exhaust memory.
+SQUASHFS_MEM="${APPIMAGE_MANAGER_SQUASHFS_MEM:-64M}"
+SQUASHFS_TIMEOUT="${APPIMAGE_MANAGER_SQUASHFS_TIMEOUT:-20}"
+
+# unsquashfs reads "[OPTIONS] FILESYSTEM [names]", so the archive path has to
+# come before any name after -cat. The two call sites are spelled out rather
+# than sharing one wrapper, to keep that ordering obvious.
+squashfs_list() {
+  local file="$1"
+  [[ -n $squashfs_offset ]] || return 1
+  timeout "$SQUASHFS_TIMEOUT" "$SQUASHFS_TOOL" \
+    -o "$squashfs_offset" -mem "$SQUASHFS_MEM" -l "$file"
+}
+
+# Read one file out of the archive to stdout. Nothing is extracted to disk and
+# the bundle is never executed.
+squashfs_cat() {
+  local file="$1" name="$2"
+  [[ -n $squashfs_offset ]] || return 1
+  timeout "$SQUASHFS_TIMEOUT" "$SQUASHFS_TOOL" \
+    -o "$squashfs_offset" -mem "$SQUASHFS_MEM" -cat "$file" "$name"
+}
+
+# The archive's root-level .desktop entry is the bundle's own identity. Names
+# come from it, but it is attacker-controlled, so callers must treat the
+# values as hostile.
+squashfs_desktop_entry() {
+  local file="$1" name
+  while IFS= read -r name; do
+    [[ -n $name ]] || continue
+    if [[ $name =~ ^squashfs-root/[^/]+\.desktop$ ]]; then
+      printf '%s\n' "${name#squashfs-root/}"
+      return 0
+    fi
+  done < <(squashfs_list "$file" 2>/dev/null)
+  return 1
+}
+
+# Locate the squashfs superblock inside the ELF stub. The magic alone is not
+# enough (compressed data can contain it), so each candidate is offered to the
+# parser and the first that it accepts as a valid superblock wins.
+squashfs_offset=""
+probe_squashfs() {
+  local file="$1" size off
+  [[ -f $file ]] || fail "not a file: $file"
+  size=$(stat -c%s "$file" 2>/dev/null || printf '0')
+  (( size > 0 )) || fail "empty file: $file"
+
+  local found=""
+  while IFS= read -r off; do
+    [[ -n $off ]] || continue
+    if timeout 5 "$SQUASHFS_TOOL" -o "$off" -s "$file" >/dev/null 2>&1; then
+      found="$off"
+      break
+    fi
+  done < <(python3 - "$file" "$size" <<'PY'
+import sys, struct
+path, size = sys.argv[1], int(sys.argv[2])
+found = []
+with open(path, "rb") as fh:
+    pos, prev = 0, b""
+    while pos < size:
+        chunk = fh.read(1 << 22)
+        if not chunk:
+            break
+        block = prev + chunk
+        i = block.find(b"hsqs")
+        while i >= 0:
+            off = pos - len(prev) + i
+            fh.seek(off + 4)
+            try:
+                inodes = struct.unpack("<I", fh.read(4))[0]
+            except Exception:
+                inodes = 0
+            if 0 < inodes < 10_000_000:
+                found.append(off)
+            fh.seek(pos + len(block) - len(prev))
+            i = block.find(b"hsqs", i + 1)
+        prev = block[-3:]
+        pos += len(chunk)
+print("\n".join(str(x) for x in found))
+PY
+  )
+  [[ -n $found ]] || return 1
+  squashfs_offset="$found"
+  return 0
+}
+
 ensure_dirs() {
   mkdir -p "$APPS_DIR" "$ICON_DIR" "$DESKTOP_DIR"
   if [[ ! -f $INDEX ]]; then
@@ -77,6 +176,130 @@ assert_exec_safe() {
   fi
 }
 
+# Roots the manager may ever delete beneath. Every recursive delete resolves
+# its target and requires it to sit strictly inside one of these.
+allowed_roots() {
+  printf '%s\n' "$HOME/.config" "$HOME/.cache" "$HOME/.local/share" \
+    "$HOME/.local/state" "$DESKTOP_DIR" "$USER_ICON_ROOT" "$APPS_DIR" "$ICON_DIR"
+}
+
+# StartupWMClass comes from the bundle and becomes a directory name, so it is
+# treated as hostile. A legitimate value is a single path component: no
+# separators, no "." / "..", no leading "-" (which would read as an option),
+# no whitespace or control characters, and not an absolute path.
+sanitize_wmclass() {
+  local value="$1"
+  [[ -n $value ]] || return 0
+  if [[ $value == */* || $value == *\\* || $value == *..* \
+        || $value == . || $value == -* || $value =~ [[:space:][:cntrl:]] ]]; then
+    warn "ignoring unsafe StartupWMClass: $value"
+    return 0
+  fi
+  [[ ${#value} -le 128 ]] || { warn "ignoring oversized StartupWMClass"; return 0; }
+  printf '%s' "$value"
+}
+
+# Resolve a candidate path and return it only when it is a direct child of one
+# of the allowed parent roots and its own name is one of the expected names for
+# this app. Two things make this strict:
+#
+#   - only the parent roots below are ever accepted, so a path cannot wander
+#     into an unrelated part of ~/.config or ~/.local/share;
+#   - the child must be named exactly after the app (its slug or its validated
+#     StartupWMClass), so a poisoned index entry cannot point at, say,
+#     ~/.config/nvim.
+#
+# The result is canonicalized before the test, so ".." and symlinks are already
+# resolved by the time it is compared.
+allowed_parent_roots() {
+  printf '%s\n' "$HOME/.config" "$HOME/.cache" "$HOME/.local/share" \
+    "$HOME/.local/state" "$DESKTOP_DIR" "$USER_ICON_ROOT" "$APPS_DIR" "$ICON_DIR"
+}
+
+# Files the manager itself wrote are checked by the same rule as directories:
+# the parent must be an allowed root and the leaf must be one of this app's
+# names (optionally with an extension). This is what stops a tampered index
+# from naming an unrelated file.
+safe_managed_file() {
+  local raw="$1"
+  shift
+  local -a allowed_names=("$@")
+  [[ -n $raw ]] || return 1
+  [[ $raw == "$HOME"/* ]] || return 1
+
+  local resolved
+  resolved=$(realpath -m -- "$raw" 2>/dev/null) || return 1
+  local parent="${resolved%/*}" leaf="${resolved##*/}"
+  [[ -n $leaf ]] || return 1
+
+  # A bundle keeps the filename it arrived with, so it is matched by location
+  # and type rather than by the app's name: only APPS_DIR is the manager's own
+  # store, and only an AppImage lives there.
+  local resolved_apss
+  resolved_apss=$(realpath -m -- "$APPS_DIR" 2>/dev/null) || true
+  if [[ -n $resolved_apss && $parent == "$resolved_apss" \
+        && ( $leaf == *.AppImage || $leaf == *.appimage ) ]]; then
+    printf '%s\n' "$resolved"
+    return 0
+  fi
+
+  local name stem matched=0
+  for name in "${allowed_names[@]}"; do
+    [[ -n $name ]] || continue
+    stem="${leaf%.*}"
+    if [[ $leaf == "$name" || $leaf == "$name".* || $stem == "$name" ]]; then
+      matched=1
+      break
+    fi
+  done
+  (( matched )) || return 1
+
+  local root resolved_root
+  while IFS= read -r root; do
+    [[ -n $root ]] || continue
+    resolved_root=$(realpath -m -- "$root" 2>/dev/null) || continue
+    [[ $parent == "$resolved_root" ]] || [[ $parent == "$resolved_root"/* ]] || continue
+    printf '%s\n' "$resolved"
+    return 0
+  done < <(allowed_parent_roots)
+  return 1
+}
+
+safe_deletable_path() {
+  local raw="$1"
+  shift
+  local -a allowed_names=("$@")
+  [[ -n $raw ]] || return 1
+  [[ ${#allowed_names[@]} -gt 0 ]] || return 1
+  [[ $raw == "$HOME"/* ]] || return 1
+
+  local resolved
+  resolved=$(realpath -m -- "$raw" 2>/dev/null) || return 1
+  [[ -n $resolved ]] || return 1
+
+  local parent="${resolved%/*}"
+  local leaf="${resolved##*/}"
+  [[ -n $leaf && $leaf != "." && $leaf != ".." ]] || return 1
+
+  # The leaf has to be one of this app's own names.
+  local name matched=0
+  for name in "${allowed_names[@]}"; do
+    [[ -n $name && $leaf == "$name" ]] && { matched=1; break; }
+  done
+  (( matched )) || return 1
+
+  local root resolved_root
+  while IFS= read -r root; do
+    [[ -n $root ]] || continue
+    resolved_root=$(realpath -m -- "$root" 2>/dev/null) || continue
+    if [[ $parent == "$resolved_root" ]]; then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+  done < <(allowed_parent_roots)
+  return 1
+}
+
 # Archive names carry versions and architecture suffixes that make poor
 # launcher ids. The bundle's own Name= is the app's identity, so the slug is
 # derived from it; the filename is only the fallback for a bundle with no entry.
@@ -88,44 +311,56 @@ default_app_name() {
   printf '%s' "$base"
 }
 
-desktop_field() {
-  local file="$1" key="$2"
-  [[ -n $file && -r $file ]] || return 0
-  sed -n "s/^${key}=//p" "$file" | head -n 1
-}
-
 # The bundle's Icon= may name a file inside the squashfs or an installed theme
 # icon. Resolve whatever the bundle ships into the manager's own icon cache so
-# the launcher never depends on the bundle staying at one path.
+# the launcher never depends on the bundle staying at one path. Files are read
+# straight out of the archive, so nothing is extracted and the bundle is never
+# executed.
 extract_icon() {
-  local bundle="$1" work="$2" slug="$3" entry="$4"
-  local icon_name found=""
-  icon_name=$(desktop_field "$entry" "Icon")
+  local bundle="$1" slug="$2" entry_content="$3"
+  local icon_name found="" listing
+  icon_name=$(sed -n 's/^Icon=//p' <<<"$entry_content" | head -n 1)
 
-  if [ -n "$icon_name" ]; then
-    if [[ $icon_name == /* && -f $icon_name ]]; then
-      found="$icon_name"
-    else
-      found=$(find "$work/squashfs-root" -type f \
-        \( -name "$icon_name.png" -o -name "$icon_name.svg" -o -name "$icon_name.xpm" \) \
-        -print 2>/dev/null | sort -r | head -n 1 || true)
-      if [[ -z $found ]]; then
-        found=$(find "$work/squashfs-root" -type f -path "*/icons/*" \
-          \( -name '*.png' -o -name '*.svg' \) -print 2>/dev/null \
-          | awk 'BEGIN{best=""} { n=split($0,a,"/"); f=a[n]; if (f ~ /256|512|scalable/) { print; exit } }' || true)
+  listing=$(squashfs_list "$bundle" 2>/dev/null || true)
+  [[ -n $listing ]] || return 1
+
+  if [[ -n $icon_name ]]; then
+    # Only bare names are looked up inside the archive; a path is stripped to
+    # its basename so "../../etc/foo" cannot reach outside the extracted tree.
+    local base_name="${icon_name##*/}"
+    base_name="${base_name%.png}"
+    base_name="${base_name%.svg}"
+    base_name="${base_name%.xpm}"
+    local candidate
+    for candidate in \
+      "squashfs-root/$base_name.png" \
+      "squashfs-root/$base_name.svg" \
+      "squashfs-root/$base_name.xpm" \
+      "squashfs-root/usr/share/icons/hicolor/256x256/apps/$base_name.png" \
+      "squashfs-root/usr/share/icons/hicolor/scalable/apps/$base_name.svg" \
+      "squashfs-root/usr/share/icons/$base_name.png" \
+      "squashfs-root/usr/share/pixmaps/$base_name.png" \
+      "squashfs-root/usr/share/pixmaps/$base_name.svg"; do
+      if grep -qxF "$candidate" <<<"$listing"; then
+        found="$candidate"
+        break
       fi
+    done
+
+    # Fall back to any same-named icon anywhere in the archive.
+    if [[ -z $found ]]; then
+      found=$(grep -E "/${base_name//./\\.}\.(png|svg|xpm)$" <<<"$listing" \
+        | sort -r | head -n 1 || true)
     fi
   fi
 
   # A bundle with no usable Icon= still ships the .DirIcon AppImage tooling
   # writes at the root of the squashfs.
-  if [[ -z $found && -f "$work/squashfs-root/.DirIcon" ]]; then
-    found="$work/squashfs-root/.DirIcon"
+  if [[ -z $found ]] && grep -qxF 'squashfs-root/.DirIcon' <<<"$listing"; then
+    found="squashfs-root/.DirIcon"
   fi
 
-  if [[ -z $found || ! -f $found ]]; then
-    return 1
-  fi
+  [[ -n $found ]] || return 1
 
   # Keep the bundle's real format. Writing an SVG under a .png name makes the
   # loader sniff the wrong codec and the icon silently disappears from the menu.
@@ -133,7 +368,21 @@ extract_icon() {
   ext=${ext,,}
   [[ $ext == "svg" || $ext == "png" || $ext == "xpm" ]] || ext="png"
   local target="$ICON_DIR/$slug.$ext"
-  install -Dm644 "$found" "$target"
+
+  local tmp
+  tmp=$(mktemp "$ICON_DIR/.icon.XXXXXX") || return 1
+  if ! squashfs_cat "$bundle" "${found#squashfs-root/}" >"$tmp" 2>/dev/null || [[ ! -s $tmp ]]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  # The bytes are attacker-controlled. Confirm the file really is the image
+  # type the extension claims before it is handed to the icon cache.
+  case "$ext" in
+    png) [[ $(head -c 8 "$tmp" | od -An -tx1 | tr -d ' \n') == "89504e470d0a1a0a" ]] || { rm -f "$tmp"; return 1; } ;;
+    svg) head -c 512 "$tmp" | grep -qi '<svg' || { rm -f "$tmp"; return 1; } ;;
+  esac
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$target"
   printf '%s\n' "$target"
 }
 
@@ -162,30 +411,30 @@ cmd_install() {
 
   # Copy first and make the manager's own copy executable: a freshly downloaded
   # bundle is usually not executable, and double-click now opens this panel
-  # instead of running it. Extraction runs from the copy, so installing works
-  # whatever mode the download arrived with.
+  # instead of running it.
   local final_bundle="$APPS_DIR/$base"
   install -Dm755 "$source" "$final_bundle"
 
-  local work
-  work=$(mktemp -d)
-  # shellcheck disable=SC2064
-  trap "rm -rf $(printf '%q' "$work")" EXIT
-
-  # The AppImage extracts its own payload; no FUSE is needed at install time.
-  if ! ( cd "$work" && "$final_bundle" --appimage-extract >/dev/null 2>&1 ); then
+  # Metadata is read out of the archive. The bundle is never executed: its ELF
+  # stub is arbitrary code, and installing must not run code the user has only
+  # chosen to install.
+  if ! probe_squashfs "$final_bundle"; then
     rm -f "$final_bundle"
-    fail "could not extract $base; is it a valid AppImage?"
+    fail "not a valid AppImage bundle (no squashfs payload): $base"
   fi
 
-  local entry
-  entry=$(find "$work/squashfs-root" -maxdepth 1 -name '*.desktop' -print -quit 2>/dev/null || true)
+  local entry_name entry_content
+  if ! entry_name=$(squashfs_desktop_entry "$final_bundle"); then
+    rm -f "$final_bundle"
+    fail "no .desktop entry in the bundle: $base"
+  fi
+  entry_content=$(squashfs_cat "$final_bundle" "$entry_name" || true)
 
   # The bundle's Name= is its identity; the archive filename is only a
   # fallback, since it carries versions and architecture suffixes that make
   # poor ids ("gridcraft-0-20-0-linux-x86-64" for what the menu calls GridCraft).
   local name display_name comment categories wmclass
-  display_name=$(desktop_field "$entry" "Name")
+  display_name=$(sed -n 's/^Name=//p' <<<"$entry_content" | head -n 1)
   name=$(default_app_name "$source")
   [[ -n $display_name ]] || display_name="$name"
 
@@ -200,14 +449,16 @@ cmd_install() {
     fail "an app named '$existing' is already installed; remove it first"
   fi
 
-  comment=$(desktop_field "$entry" "Comment")
-  categories=$(desktop_field "$entry" "Categories")
-  wmclass=$(desktop_field "$entry" "StartupWMClass")
+  comment=$(sed -n 's/^Comment=//p' <<<"$entry_content" | head -n 1)
+  categories=$(sed -n 's/^Categories=//p' <<<"$entry_content" | head -n 1)
+  # StartupWMClass becomes a directory name further down, so it is validated
+  # before it is ever used as one.
+  wmclass=$(sanitize_wmclass "$(sed -n 's/^StartupWMClass=//p' <<<"$entry_content" | head -n 1)")
 
   # The launcher runs the bundle exactly the way the bundle expects, from the
   # location the manager owns. %U passes file arguments through.
   local icon_path desktop_path
-  icon_path=$(extract_icon "$final_bundle" "$work" "$slug" "$entry" || true)
+  icon_path=$(extract_icon "$final_bundle" "$slug" "$entry_content" || true)
 
   desktop_path="$DESKTOP_DIR/$slug.desktop"
   {
@@ -248,21 +499,25 @@ cmd_install() {
 
   # Candidate locations the app may create at runtime. Many toolkits derive the
   # directory from the bundle's StartupWMClass rather than from the launcher
-  # name, so both spellings are recorded. Removal only offers to delete the ones
-  # that actually exist by then.
-  local candidate_dirs
-  candidate_dirs=$(jq -cn \
-    --arg config "$HOME/.config/$slug" \
-    --arg cache "$HOME/.cache/$slug" \
-    --arg data "$HOME/.local/share/$slug" \
-    --arg state "$HOME/.local/state/$slug" \
-    --arg wmconfig "${wmclass:+$HOME/.config/$wmclass}" \
-    --arg wmcache "${wmclass:+$HOME/.cache/$wmclass}" \
-    --arg wmdata "${wmclass:+$HOME/.local/share/$wmclass}" \
-    --arg wmstate "${wmclass:+$HOME/.local/state/$wmclass}" \
-    '[$config, $cache, $data, $state,
-      $wmconfig, $wmcache, $wmdata, $wmstate]
-     | map(select(length > 0)) | unique')
+  # name, so both spellings are recorded. Only the slug and the validated
+  # wmclass are accepted as directory names, so even a hostile field cannot
+  # widen where a later delete may reach.
+  local candidate_dirs candidates_json="[]" candidate
+  local -a app_names=("$slug")
+  [[ -n $wmclass ]] && app_names+=("$wmclass")
+  while IFS= read -r candidate; do
+    [[ -n $candidate ]] || continue
+    local safe
+    safe=$(safe_deletable_path "$candidate" "${app_names[@]}") || continue
+    candidates_json=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$candidates_json")
+  done < <(
+    printf '%s\n' \
+      "$HOME/.config/$slug" "$HOME/.cache/$slug" \
+      "$HOME/.local/share/$slug" "$HOME/.local/state/$slug" \
+      "${wmclass:+$HOME/.config/$wmclass}" "${wmclass:+$HOME/.cache/$wmclass}" \
+      "${wmclass:+$HOME/.local/share/$wmclass}" "${wmclass:+$HOME/.local/state/$wmclass}"
+  )
+  candidate_dirs="$candidates_json"
 
   local now
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -378,8 +633,11 @@ cmd_remove() {
 
   jq -e --arg s "$slug" '.apps[$s]' "$INDEX" >/dev/null 2>&1 || fail "no installed app '$slug'"
 
-  local name
+  local name wmclass
   name=$(jq -r --arg s "$slug" '.apps[$s].displayName' "$INDEX")
+  wmclass=$(jq -r --arg s "$slug" '.apps[$s].wmclass // ""' "$INDEX")
+  local -a app_names=("$slug")
+  [[ -n $wmclass ]] && app_names+=("$wmclass")
 
   if (( ! assume_yes && ! json )); then
     read -r -p "Remove $name? [y/N] " reply
@@ -389,8 +647,11 @@ cmd_remove() {
   local removed=() failed=()
   while IFS= read -r file; do
     [[ -n $file ]] || continue
-    if [[ -e $file ]]; then
-      if rm -rf -- "$file" 2>/dev/null; then removed+=("$file"); else failed+=("$file"); fi
+    local safe
+    safe=$(safe_managed_file "$file" "${app_names[@]}") \
+      || { warn "refusing to delete a file this app does not own: $file"; continue; }
+    if [[ -e $safe ]]; then
+      if rm -rf -- "$safe" 2>/dev/null; then removed+=("$safe"); else failed+=("$safe"); fi
     fi
   done < <(jq -r --arg s "$slug" '.apps[$s].managedFiles[]?' "$INDEX")
 
@@ -398,13 +659,17 @@ cmd_remove() {
   gtk-update-icon-cache -f -t "$USER_ICON_ROOT" >/dev/null 2>&1 || true
 
   # Residual = what the app itself created, which the manager never wrote.
+  # Every path is re-validated here rather than trusted from the index: the
+  # index is a file on disk and could name anything.
   local residual_json="[]"
   while IFS= read -r dir; do
     [[ -n $dir ]] || continue
-    [[ -e $dir ]] || continue
+    local safe
+    safe=$(safe_deletable_path "$dir" "${app_names[@]}") || continue
+    [[ -e $safe ]] || continue
     local bytes
-    bytes=$(du -sb "$dir" 2>/dev/null | cut -f1)
-    residual_json=$(jq -c --arg p "$dir" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$residual_json")
+    bytes=$(du -sb "$safe" 2>/dev/null | cut -f1)
+    residual_json=$(jq -c --arg p "$safe" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$residual_json")
   done < <(jq -r --arg s "$slug" '.apps[$s].candidateDirs[]?' "$INDEX")
 
   local residual_count
@@ -414,7 +679,10 @@ cmd_remove() {
   if (( residual_count > 0 && delete_residual )); then
     while IFS= read -r dir; do
       [[ -n $dir ]] || continue
-      rm -rf -- "$dir" 2>/dev/null || true
+      # Validate again immediately before the recursive delete.
+      local safe
+      safe=$(safe_deletable_path "$dir" "${app_names[@]}") || { warn "refusing to delete outside the managed roots: $dir"; continue; }
+      rm -rf -- "$safe" 2>/dev/null || true
     done < <(jq -r '.[].path' <<<"$residual_json")
     residual_removed="$residual_json"
   elif (( residual_count > 0 && keep_residual )); then
@@ -507,7 +775,9 @@ cmd_prune() {
   while IFS= read -r dir; do
     [[ -n $dir ]] || continue
     [[ -e $dir ]] || continue
-    rm -rf -- "$dir" 2>/dev/null || warn "could not remove $dir"
+    local safe
+    safe=$(safe_deletable_path "$dir" "$slug") || { warn "refusing to delete a path this app does not own: $dir"; continue; }
+    rm -rf -- "$safe" 2>/dev/null || warn "could not remove $dir"
   done < <(jq -r --arg s "$slug" '.orphans[$s].paths[].path' "$ORPHANS")
 
   write_json "$ORPHANS" 'del(.orphans[$slug])' --arg slug "$slug"
@@ -533,25 +803,26 @@ cmd_adopt() {
     fail "an app named '$slug' is already managed"
   fi
 
-  local work
-  work=$(mktemp -d)
-  # shellcheck disable=SC2064
-  trap "rm -rf $(printf '%q' "$work")" EXIT
-
-  if ! ( cd "$work" && "$source" --appimage-extract >/dev/null 2>&1 ); then
-    fail "could not extract $base; is it a valid AppImage?"
+  # As with install, the bundle is read, never executed.
+  if ! probe_squashfs "$source"; then
+    fail "not a valid AppImage bundle (no squashfs payload): $base"
   fi
 
-  local entry display_name comment categories wmclass
-  entry=$(find "$work/squashfs-root" -maxdepth 1 -name '*.desktop' -print -quit 2>/dev/null || true)
-  display_name=$(desktop_field "$entry" "Name")
+  local entry_name entry_content
+  if ! entry_name=$(squashfs_desktop_entry "$source"); then
+    fail "no .desktop entry in the bundle: $base"
+  fi
+  entry_content=$(squashfs_cat "$source" "$entry_name" || true)
+
+  local display_name comment categories wmclass
+  display_name=$(sed -n 's/^Name=//p' <<<"$entry_content" | head -n 1)
   [[ -n $display_name ]] || display_name="$name"
-  comment=$(desktop_field "$entry" "Comment")
-  categories=$(desktop_field "$entry" "Categories")
-  wmclass=$(desktop_field "$entry" "StartupWMClass")
+  comment=$(sed -n 's/^Comment=//p' <<<"$entry_content" | head -n 1)
+  categories=$(sed -n 's/^Categories=//p' <<<"$entry_content" | head -n 1)
+  wmclass=$(sanitize_wmclass "$(sed -n 's/^StartupWMClass=//p' <<<"$entry_content" | head -n 1)")
 
   local icon_path desktop_path
-  icon_path=$(extract_icon "$source" "$work" "$slug" "$entry" || true)
+  icon_path=$(extract_icon "$source" "$slug" "$entry_content" || true)
 
   desktop_path="$DESKTOP_DIR/$slug.desktop"
   {
@@ -579,21 +850,33 @@ cmd_adopt() {
 
   local now
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+  # Adopted bundles expose no StartupWMClass-derived paths, so only the slug
+  # spellings are candidates, and each is validated like the install path.
+  local adopted_candidates="[]" candidate
+  local -a adopted_names=("$slug")
+  [[ -n $wmclass ]] && adopted_names+=("$wmclass")
+  while IFS= read -r candidate; do
+    [[ -n $candidate ]] || continue
+    local safe
+    safe=$(safe_deletable_path "$candidate" "${adopted_names[@]}") || continue
+    adopted_candidates=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$adopted_candidates")
+  done < <(printf '%s\n' "$HOME/.config/$slug" "$HOME/.cache/$slug" \
+             "$HOME/.local/share/$slug" "$HOME/.local/state/$slug")
+
   write_json "$INDEX" '
     .apps[$slug] = {
       name: $name, displayName: $displayName, comment: $comment, slug: $slug,
       source: $source, bundle: $source, desktop: $desktop, icon: $icon,
       wmclass: $wmclass, categories: $categories, installedAt: $now, adopted: true,
       managedFiles: [$desktop] + (if $icon != "" then [$icon] else [] end),
-      candidateDirs: ([$config, $cache, $data, $state] | unique)
+      candidateDirs: $candidates
     }
   ' \
     --arg slug "$slug" --arg name "$name" --arg displayName "$display_name" \
     --arg comment "$comment" --arg source "$source" --arg desktop "$desktop_path" \
     --arg icon "$icon_path" --arg wmclass "$wmclass" --arg categories "$categories" \
-    --arg now "$now" \
-    --arg config "$HOME/.config/$slug" --arg cache "$HOME/.cache/$slug" \
-    --arg data "$HOME/.local/share/$slug" --arg state "$HOME/.local/state/$slug"
+    --arg now "$now" --argjson candidates "$adopted_candidates"
 
   jq -cn --arg slug "$slug" --arg name "$display_name" '{ok:true, slug:$slug, name:$name, adopted:true}'
 }
