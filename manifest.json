@@ -7,7 +7,7 @@
   "license": "MIT",
   "category": "System",
   "description": "Install AppImages the Omarchy way: one window, a theme-coloured particle animation, a launcher in the app menu, and a remover that tells you exactly what is left behind.",
-  "homepage": "https://github.com/omarchy/omarchy-appimage-manager",
+  "homepage": "https://github.com/hyf4053/omarchy-appimage-manager",
   "kinds": [
     "panel",
     "service"
