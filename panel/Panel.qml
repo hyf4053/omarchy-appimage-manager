@@ -10,9 +10,9 @@ import qs.Ui
 
 // AppImage Manager, as an Omarchy panel plugin.
 //
-//   omarchy-shell shell toggle local.appimage-manager '{"path":"/x/Foo.AppImage"}'
-//   omarchy-shell local.appimage-manager open
-//   omarchy-shell local.appimage-manager remove Foo
+//   omarchy-shell shell toggle io.github.lucec.appimage-manager '{"path":"/x/Foo.AppImage"}'
+//   omarchy-shell io.github.lucec.appimage-manager open
+//   omarchy-shell io.github.lucec.appimage-manager remove Foo
 //
 // The panel is the whole UI of the plugin: it lists managed bundles, installs
 // one a double-click handed it, and removes one with an explicit choice about
@@ -25,7 +25,7 @@ Item {
   property var shell: null
   property var manifest: null
 
-  readonly property string pluginId: (root.manifest && root.manifest.id) || "local.appimage-manager"
+  readonly property string pluginId: (root.manifest && root.manifest.id) || "io.github.lucec.appimage-manager"
   readonly property string pluginDir: root.manifest ? String(root.manifest.__sourceDir || "") : ""
   readonly property string cliPath: root.pluginDir + "/lib/appimage-manager"
 
@@ -166,8 +166,16 @@ Item {
   // The icon of an installed app, for the removal burst. Filled by inspect.
   property string pendingIcon: ""
 
+  // The icon's path, read from the index rather than guessed: the manager keeps
+  // whatever extension the bundle shipped (png, svg or xpm). The list carries
+  // it so a removal opened straight from a slug still has it before inspect
+  // returns; inspect then fills pendingIcon for the burst.
   function iconForSlug(slug) {
-    return "file://" + root.home + "/.local/share/appimage-manager/icons/" + slug + ".svg"
+    for (var i = 0; i < root.apps.length; i++) {
+      if (String(root.apps[i].slug) === String(slug) && root.apps[i].icon)
+        return "file://" + String(root.apps[i].icon)
+    }
+    return ""
   }
 
   function beginInstall() {
@@ -794,7 +802,7 @@ Item {
   }
 
   IpcHandler {
-    target: "local.appimage-manager"
+    target: "io.github.lucec.appimage-manager"
 
     function open(): string {
       if (root.opened && root.view === "list") return "ok"

@@ -22,7 +22,7 @@ QtObject {
   // Fall back to the documented install path when it has not arrived yet, so a
   // shell that mounts the service before the scan finishes still wires the CLI.
   readonly property string pluginId: (service.manifest && service.manifest.id)
-    ? String(service.manifest.id) : "local.appimage-manager"
+    ? String(service.manifest.id) : "io.github.lucec.appimage-manager"
   readonly property string pluginDir: {
     if (service.manifest && service.manifest.__sourceDir)
       return String(service.manifest.__sourceDir)

@@ -21,7 +21,7 @@ PATH_IMAGE=$(readlink -f "$PATH_IMAGE")
 # QML side never has to quote a filename into a shell command of its own.
 payload=$(jq -cn --arg path "$PATH_IMAGE" '{path:$path}')
 
-if omarchy-shell shell toggle local.appimage-manager "$payload" >/dev/null 2>&1; then
+if omarchy-shell shell toggle io.github.lucec.appimage-manager "$payload" >/dev/null 2>&1; then
   exit 0
 fi
 

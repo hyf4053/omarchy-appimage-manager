@@ -89,17 +89,23 @@ edit_menu() {
 import json, os, re, sys, tempfile
 
 path, mode = sys.argv[1], sys.argv[2]
-START = "// >>> local.appimage-manager"
-END = "// <<< local.appimage-manager"
+START = "// >>> io.github.lucec.appimage-manager"
+END = "// <<< io.github.lucec.appimage-manager"
+# Blocks written under an earlier id. Clearing them keeps a rename from leaving
+# a second `remove.appimage` key, which would make the menu file invalid JSONC.
+LEGACY_MARKERS = [
+    ("// >>> local.appimage-manager", "// <<< local.appimage-manager"),
+    ("// >>> io.github.hyf4053.appimage-manager", "// <<< io.github.hyf4053.appimage-manager"),
+]
 KEY = "remove.appimage"
 
 row = {
     "icon": "\U000f03d3",
     "label": "AppImage",
-    "when": ("[[ -d $HOME/.config/omarchy/plugins/local.appimage-manager ]] && "
+    "when": ("[[ -d $HOME/.config/omarchy/plugins/io.github.lucec.appimage-manager ]] && "
              "jq -e '.apps | length > 0' $HOME/.local/share/appimage-manager/index.json "
              ">/dev/null 2>&1"),
-    "action": "omarchy-shell shell summon local.appimage-manager '{}'",
+    "action": "omarchy-shell shell summon io.github.lucec.appimage-manager '{}'",
 }
 
 
@@ -157,11 +163,11 @@ def parses_like_menu(text):
     return isinstance(parsed, dict)
 
 
-def remove_block(text):
-    start = text.find(START)
+def remove_block(text, start_marker=START, end_marker=END):
+    start = text.find(start_marker)
     if start < 0:
         return text
-    end = text.find(END, start)
+    end = text.find(end_marker, start)
     if end < 0:
         return text
     line_start = text.rfind("\n", 0, start) + 1
@@ -184,6 +190,8 @@ except OSError:
     sys.exit(0)
 
 text = remove_block(original)
+for legacy_start, legacy_end in LEGACY_MARKERS:
+    text = remove_block(text, legacy_start, legacy_end)
 if mode == "register":
     if not text.strip():
         text = "{\n}\n"
@@ -276,7 +284,7 @@ status() {
     assoc=1
   fi
   [[ -f $MIME_PACKAGE ]] && type=1
-  if [[ -f $MENU_FILE ]] && grep -q 'local.appimage-manager' "$MENU_FILE"; then
+  if [[ -f $MENU_FILE ]] && grep -q 'io.github.lucec.appimage-manager' "$MENU_FILE"; then
     menu=1
   fi
   printf '{"handler":%s,"associated":%s,"privateType":%s,"menuRow":%s,"desktop":"%s"}\n' \

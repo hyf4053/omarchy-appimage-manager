@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "local.appimage-manager",
+  "id": "io.github.lucec.appimage-manager",
   "name": "AppImage Manager",
   "version": "0.1.1",
   "author": "LuceC",

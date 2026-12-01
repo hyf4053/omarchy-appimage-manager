@@ -308,7 +308,7 @@ cmd_list() {
   [[ ${1:-} == "--json" ]] && json=1
 
   if (( json )); then
-    jq -c '{version:1, apps:[.apps[] | {slug, name: .displayName, comment, installedAt, wmclass}]}' "$INDEX"
+    jq -c '{version:1, apps:[.apps[] | {slug, name: .displayName, comment, icon, installedAt, wmclass}]}' "$INDEX"
     return 0
   fi
 

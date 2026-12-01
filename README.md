@@ -51,7 +51,7 @@ omarchy plugin add <git-url> --enable
 ```
 
 For local development, put the directory at
-`~/.config/omarchy/plugins/local.appimage-manager/` and reload the shell. Files
+`~/.config/omarchy/plugins/io.github.lucec.appimage-manager/` and reload the shell. Files
 there hot-reload, but a forced rescan doesn't hurt:
 
 ```bash
@@ -62,9 +62,9 @@ omarchy-shell shell rescanPlugins
 Check that it came up:
 
 ```bash
-omarchy-shell shell listPlugins | jq '.[] | select(.id=="local.appimage-manager")'
+omarchy-shell shell listPlugins | jq '.[] | select(.id=="io.github.lucec.appimage-manager")'
 appimage-manager --help
-~/.config/omarchy/plugins/local.appimage-manager/scripts/appimage-mime status
+~/.config/omarchy/plugins/io.github.lucec.appimage-manager/scripts/appimage-mime status
 # {"handler":1,"associated":1,"privateType":1,"menuRow":1,...}
 ```
 
@@ -84,11 +84,11 @@ Once at least one AppImage is managed, the Omarchy menu grows a
 driven directly, which is handy for jumping past the list:
 
 ```bash
-omarchy-shell shell summon local.appimage-manager '{}'
+omarchy-shell shell summon io.github.lucec.appimage-manager '{}'
 # straight to install confirmation:
-omarchy-shell shell summon local.appimage-manager '{"path":"/path/to/Foo.AppImage"}'
+omarchy-shell shell summon io.github.lucec.appimage-manager '{"path":"/path/to/Foo.AppImage"}'
 # straight to removal confirmation:
-omarchy-shell shell summon local.appimage-manager '{"slug":"foo"}'
+omarchy-shell shell summon io.github.lucec.appimage-manager '{"slug":"foo"}'
 ```
 
 `↑/↓` or `k/j` moves, `Enter` removes the selected app, `Esc` goes back or
@@ -111,7 +111,7 @@ A plain `remove` prompts and prints what would be left behind.
 job later.
 
 IPC: `open`, `close`, `toggle`, `list`, `install <path>`, `remove <slug>`, e.g.
-`omarchy-shell local.appimage-manager remove foo`.
+`omarchy-shell io.github.lucec.appimage-manager remove foo`.
 
 ## Where things go
 
@@ -139,8 +139,8 @@ standard type stays associated for bundles that aren't executable.
 Removing just the plugin leaves installed AppImages working:
 
 ```bash
-~/.config/omarchy/plugins/local.appimage-manager/scripts/appimage-mime unregister
-omarchy plugin remove local.appimage-manager --yes
+~/.config/omarchy/plugins/io.github.lucec.appimage-manager/scripts/appimage-mime unregister
+omarchy plugin remove io.github.lucec.appimage-manager --yes
 rm -f ~/.local/bin/appimage-manager ~/.local/bin/omarchy-appimage-install
 ```
 
@@ -148,7 +148,7 @@ Bundles, launchers, icons and the data directory all stay where they are. If you
 want to keep managing them afterwards, copy the CLI somewhere first:
 
 ```bash
-install -Dm755 ~/.config/omarchy/plugins/local.appimage-manager/lib/appimage-manager \
+install -Dm755 ~/.config/omarchy/plugins/io.github.lucec.appimage-manager/lib/appimage-manager \
   ~/.local/bin/appimage-manager
 ```
 
@@ -193,7 +193,7 @@ MIT, see [LICENSE](LICENSE).
 omarchy plugin add <git-url> --enable
 ```
 
-本地开发就把目录放到 `~/.config/omarchy/plugins/local.appimage-manager/`，然后
+本地开发就把目录放到 `~/.config/omarchy/plugins/io.github.lucec.appimage-manager/`，然后
 重载 shell。目录里的文件会热重载，不过强制重扫一下更保险：
 
 ```bash
@@ -204,9 +204,9 @@ omarchy-shell shell rescanPlugins
 确认加载成功：
 
 ```bash
-omarchy-shell shell listPlugins | jq '.[] | select(.id=="local.appimage-manager")'
+omarchy-shell shell listPlugins | jq '.[] | select(.id=="io.github.lucec.appimage-manager")'
 appimage-manager --help
-~/.config/omarchy/plugins/local.appimage-manager/scripts/appimage-mime status
+~/.config/omarchy/plugins/io.github.lucec.appimage-manager/scripts/appimage-mime status
 # {"handler":1,"associated":1,"privateType":1,"menuRow":1,...}
 ```
 
@@ -223,11 +223,11 @@ appimage-manager --help
 就是列表。面板和 IPC 也能直接调用，想跳过列表直接到确认页时比较方便：
 
 ```bash
-omarchy-shell shell summon local.appimage-manager '{}'
+omarchy-shell shell summon io.github.lucec.appimage-manager '{}'
 # 直接进入安装确认：
-omarchy-shell shell summon local.appimage-manager '{"path":"/path/to/Foo.AppImage"}'
+omarchy-shell shell summon io.github.lucec.appimage-manager '{"path":"/path/to/Foo.AppImage"}'
 # 直接进入卸载确认：
-omarchy-shell shell summon local.appimage-manager '{"slug":"foo"}'
+omarchy-shell shell summon io.github.lucec.appimage-manager '{"slug":"foo"}'
 ```
 
 `↑/↓` 或 `k/j` 移动，`Enter` 卸载选中项，`Esc` 返回或关闭；安装确认页按
@@ -249,7 +249,7 @@ appimage-manager prune [<slug>] [--yes]  # 清理之前保留的数据
 把这些写进 `orphans.json`，之后再用 `prune` 收尾。
 
 IPC 支持 `open`、`close`、`toggle`、`list`、`install <路径>`、`remove <slug>`，
-比如 `omarchy-shell local.appimage-manager remove foo`。
+比如 `omarchy-shell io.github.lucec.appimage-manager remove foo`。
 
 ## 文件都放哪
 
@@ -276,8 +276,8 @@ shared-mime-info 把 `application/vnd.appimage` 声明成
 只卸插件的话，已经装好的 AppImage 照常可用：
 
 ```bash
-~/.config/omarchy/plugins/local.appimage-manager/scripts/appimage-mime unregister
-omarchy plugin remove local.appimage-manager --yes
+~/.config/omarchy/plugins/io.github.lucec.appimage-manager/scripts/appimage-mime unregister
+omarchy plugin remove io.github.lucec.appimage-manager --yes
 rm -f ~/.local/bin/appimage-manager ~/.local/bin/omarchy-appimage-install
 ```
 
@@ -285,7 +285,7 @@ rm -f ~/.local/bin/appimage-manager ~/.local/bin/omarchy-appimage-install
 CLI 复制出来：
 
 ```bash
-install -Dm755 ~/.config/omarchy/plugins/local.appimage-manager/lib/appimage-manager \
+install -Dm755 ~/.config/omarchy/plugins/io.github.lucec.appimage-manager/lib/appimage-manager \
   ~/.local/bin/appimage-manager
 ```
 
