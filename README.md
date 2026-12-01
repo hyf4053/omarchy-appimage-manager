@@ -1,61 +1,40 @@
 # AppImage Manager for Omarchy
 
-Install AppImages the Omarchy way: double-click a bundle, get one window, a
-theme-coloured particle animation, and a launcher in the app menu. Uninstalling
-shows exactly what the app left behind before anything is deleted.
+An Omarchy shell plugin (`panel` + `service`) with a small CLI attached. It
+installs AppImages so they behave like normal applications: copied into a
+managed directory, with an icon and a `.desktop` launcher, and removable later
+without leaving stray files behind.
+
+Double-clicking an `.AppImage` in Files opens an install window instead of
+running the file. Installing copies the bundle in, pulls out the icon and writes
+the launcher. Removing shows what the app has created (sizes included) and lets
+you either delete it or keep it for a later `prune`.
+
+Install and remove also play a little shard animation: pieces gather from the
+edges of the screen into the icon, or burst out of it.
 
 English | [中文](#中文)
 
----
+## Install
 
-## English
-
-### What it is
-
-`local.appimage-manager` is an Omarchy shell plugin (`panel` + `service`) plus a
-small CLI. It turns AppImages into managed applications:
-
-- Double-click an `.AppImage` in Files to open an install panel instead of
-  running the bundle. Executable and non-executable downloads both work.
-- Install copies the bundle into the manager's own directory, extracts the icon
-  from the bundle, and writes a `.desktop` launcher.
-- Install and remove both play a shard animation: pieces gather from the screen
-  edges into the app's icon, or burst out of it.
-- Removal lists the directories the app created (with sizes) and asks whether to
-  delete them or keep them. Kept paths are recorded for a later `prune`.
-- A **Remove → AppImage** row in the Omarchy menu opens the manager, and the
-  same work is available from the CLI and IPC.
-
-### Requirements
-
-Omarchy with the Quickshell shell, plus the tools Omarchy already ships:
-`jq`, `curl`, `file`, `update-mime-database` (shared-mime-info),
-`update-desktop-database` (desktop-file-utils), `gtk-update-icon-cache`.
-
-### Install
-
-From a git URL:
+You need Omarchy with Quickshell. `jq`, `curl`, `file`, `update-mime-database`,
+`update-desktop-database` and `gtk-update-icon-cache` all ship with Omarchy
+already, so there's nothing extra to install.
 
 ```bash
 omarchy plugin add <git-url> --enable
 ```
 
-For local development, the plugin directory is:
-
-```text
-~/.config/omarchy/plugins/local.appimage-manager/
-```
-
-The shell hot-reloads files under that directory. After copying the plugin in,
-force a rescan or restart the shell:
+For local development, put the directory at
+`~/.config/omarchy/plugins/local.appimage-manager/` and reload the shell. Files
+there hot-reload, but a forced rescan doesn't hurt:
 
 ```bash
 omarchy-shell shell rescanPlugins
 # or: omarchy restart shell
 ```
 
-The service then puts the CLI on `PATH` and registers the desktop integration.
-Verify with:
+Check that it came up:
 
 ```bash
 omarchy-shell shell listPlugins | jq '.[] | select(.id=="local.appimage-manager")'
@@ -64,24 +43,20 @@ appimage-manager --help
 # {"handler":1,"associated":1,"privateType":1,"menuRow":1,...}
 ```
 
-> Files already in a folder when the plugin is first set up may be cached by
-> Nautilus as executable. Restart Files once (or log out and back in) and
-> double-click opens the panel; newly downloaded files work immediately.
+One quirk: AppImages that were already in a folder when you first set the plugin
+up can be cached by Nautilus as executable, and double-click will just run them.
+Restart Files once (or log out and back in) and the panel opens instead. Files
+downloaded after setup work straight away.
 
-### Use
+## Usage
 
-#### Double-click
+Open an `.AppImage` in Files, confirm with Install, and the app appears in the
+menu and the dock. You can copy the generated `.desktop` file to the desktop if
+you want a shortcut there.
 
-Open an `.AppImage` in Files. Confirm with **Install**. The app then appears in
-the application menu and the dock. The generated `.desktop` file can also be
-copied to the desktop for a shortcut.
-
-#### Omarchy menu
-
-**Remove → AppImage** appears while at least one AppImage is managed. It opens
-the manager's list, where an app can be removed.
-
-#### Panel
+Once at least one AppImage is managed, the Omarchy menu grows a
+**Remove → AppImage** entry that opens the list. The panel and IPC can also be
+driven directly, which is handy for jumping past the list:
 
 ```bash
 omarchy-shell shell summon local.appimage-manager '{}'
@@ -91,10 +66,10 @@ omarchy-shell shell summon local.appimage-manager '{"path":"/path/to/Foo.AppImag
 omarchy-shell shell summon local.appimage-manager '{"slug":"foo"}'
 ```
 
-Keys: `↑/↓` or `k/j` move, `Enter` removes the selected app, `Esc` goes back or
-closes. The install confirmation accepts `Enter` to install.
+`↑/↓` or `k/j` moves, `Enter` removes the selected app, `Esc` goes back or
+closes. On the install confirmation, `Enter` installs.
 
-#### CLI
+The CLI does the same work without the window:
 
 ```bash
 appimage-manager install <path>          # copy in, extract icon, write launcher
@@ -106,48 +81,37 @@ appimage-manager remove <slug> [--json] [--yes] \
 appimage-manager prune [<slug>] [--yes]  # clear data kept by an earlier remove
 ```
 
-`remove` without a residual flag prompts and prints what would be left behind.
-`--keep-residual` records those paths in `orphans.json` so `prune` can finish
-the job later.
+A plain `remove` prompts and prints what would be left behind.
+`--keep-residual` writes those paths to `orphans.json` so `prune` can finish the
+job later.
 
-#### IPC
+IPC: `open`, `close`, `toggle`, `list`, `install <path>`, `remove <slug>`, e.g.
+`omarchy-shell local.appimage-manager remove foo`.
 
-```bash
-omarchy-shell local.appimage-manager open
-omarchy-shell local.appimage-manager close
-omarchy-shell local.appimage-manager toggle
-omarchy-shell local.appimage-manager list
-omarchy-shell local.appimage-manager install /path/to/Foo.AppImage
-omarchy-shell local.appimage-manager remove foo
-```
+## Where things go
 
-### Where files live
+- Bundles: `~/.local/share/appimage-manager/apps/`
+- Index and kept leftovers: `~/.local/share/appimage-manager/index.json`, `orphans.json`
+- Icon cache: `~/.local/share/appimage-manager/icons/`
+- Launchers: `~/.local/share/applications/<slug>.desktop`
+- Theme icons: `~/.local/share/icons/hicolor/256x256/apps/<slug>.<ext>`
+- CLI links: `~/.local/bin/appimage-manager`, `~/.local/bin/omarchy-appimage-install`
+- MIME files: `~/.local/share/mime/packages/omarchy-appimage.xml`, `~/.local/share/applications/omarchy-appimage-install.desktop`, `~/.config/mimeapps.list`
+- Menu entry: a managed block in `~/.config/omarchy/extensions/omarchy-menu.jsonc`
 
-| What | Path |
-| --- | --- |
-| Managed bundles | `~/.local/share/appimage-manager/apps/` |
-| Index and kept leftovers | `~/.local/share/appimage-manager/index.json`, `orphans.json` |
-| Icon cache | `~/.local/share/appimage-manager/icons/` |
-| Launchers | `~/.local/share/applications/<slug>.desktop` |
-| Theme icons | `~/.local/share/icons/hicolor/256x256/apps/<slug>.<ext>` |
-| CLI links | `~/.local/bin/appimage-manager`, `~/.local/bin/omarchy-appimage-install` |
-| MIME integration | `~/.local/share/mime/packages/omarchy-appimage.xml`, `~/.local/share/applications/omarchy-appimage-install.desktop`, `~/.config/mimeapps.list` |
-| Menu row | managed block in `~/.config/omarchy/extensions/omarchy-menu.jsonc` |
+## Why a private MIME type
 
-### Why the private MIME type
+File managers use `g_content_type_can_be_executable()` to decide whether a
+double-click runs a file. shared-mime-info makes `application/vnd.appimage` a
+subclass of `application/x-executable`, so an executable bundle gets run
+directly and the association is never consulted. The plugin registers
+`application/x-omarchy-appimage` with the same glob and magic but at a higher
+priority and no executable ancestor, so Files goes through the handler. The
+standard type stays associated for bundles that aren't executable.
 
-File managers decide whether a double-click launches a file as a program with
-`g_content_type_can_be_executable()`. shared-mime-info declares
-`application/vnd.appimage` a subclass of `application/x-executable`, so an
-executable bundle is run directly and the association is never consulted. The
-plugin registers `application/x-omarchy-appimage` with the same filename glob
-and magic at a higher priority, but no executable ancestor, so the file manager
-opens it with the handler instead. The standard type stays associated for the
-non-executable case.
+## Uninstall
 
-### Uninstall
-
-Remove the plugin only — installed AppImages keep working:
+Removing just the plugin leaves installed AppImages working:
 
 ```bash
 ~/.config/omarchy/plugins/local.appimage-manager/scripts/appimage-mime unregister
@@ -155,75 +119,64 @@ omarchy plugin remove local.appimage-manager --yes
 rm -f ~/.local/bin/appimage-manager ~/.local/bin/omarchy-appimage-install
 ```
 
-Installed bundles, their launchers, icons, and the data directory stay in place.
-If you want to keep managing them after the plugin is gone, copy the CLI first:
+Bundles, launchers, icons and the data directory all stay where they are. If you
+want to keep managing them afterwards, copy the CLI somewhere first:
 
 ```bash
 install -Dm755 ~/.config/omarchy/plugins/local.appimage-manager/lib/appimage-manager \
   ~/.local/bin/appimage-manager
 ```
 
-Remove everything, including installed apps:
+To clear out the installed apps too:
 
 ```bash
 appimage-manager list
-appimage-manager remove <slug> --delete-residual --yes   # repeat per app
+appimage-manager remove <slug> --delete-residual --yes   # once per app
 appimage-manager prune --yes
 rm -rf ~/.local/share/appimage-manager
 ```
 
-`appimage-mime unregister` also removes the **Remove → AppImage** menu row and
-the MIME handler; the row's guard hides it if the plugin directory disappears,
-so a forgotten unregister does not leave a dead entry.
+`appimage-mime unregister` also drops the menu row and the MIME handler. The row
+has a guard that hides it if the plugin directory is gone, so forgetting to
+unregister won't leave a dead entry in the menu.
 
-### License
+## License
 
-MIT. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
 
 ---
 
 ## 中文
 
-### 它是什么
+一个 Omarchy shell 插件（`panel` + `service`）加一个小 CLI，用来把 AppImage
+当成普通应用来管：装进自己的目录，配上图标和 `.desktop` 启动器，卸载时不会留
+一堆垃圾文件。
 
-`local.appimage-manager` 是一个 Omarchy shell 插件（`panel` + `service`）加
-一个小型 CLI，把 AppImage 变成受管理的应用：
+在文件管理器里双击 `.AppImage` 不会直接运行，而是弹出安装窗口。装的时候会把
+包体复制进来、从里面提取图标、写好启动器；卸载时会列出应用创建了哪些东西
+（连带大小），让你决定删掉还是先留着，留着的路径之后可以用 `prune` 清理。
 
-- 在文件管理器里双击 `.AppImage`，弹出安装面板，而不是直接运行。
-  带不带执行位都可以安装。
-- 安装会复制包体到管理器目录、从包内提取图标、生成 `.desktop` 启动器。
-- 安装和卸载都有碎片动画：碎片从屏幕边缘聚成应用图标，卸载时图标炸开成碎片。
-- 卸载会列出应用自己创建的数据目录（带大小），让你选择删除还是保留；
-  保留的路径会记录，之后可以用 `prune` 清理。
-- Omarchy 菜单的 **移除 → AppImage** 可以打开管理器；CLI 和 IPC 提供同样的能力。
+安装和卸载还有一个碎片动画：碎片从屏幕边缘聚成图标，卸载时再炸开。
 
-### 依赖
+## 安装
 
-Omarchy（Quickshell），以及 Omarchy 自带的 `jq`、`curl`、`file`、
-`update-mime-database`、`update-desktop-database`、`gtk-update-icon-cache`。
-
-### 安装
-
-从 git 安装：
+需要 Omarchy + Quickshell。`jq`、`curl`、`file`、`update-mime-database`、
+`update-desktop-database`、`gtk-update-icon-cache` 都是 Omarchy 自带的，不用
+另外装。
 
 ```bash
 omarchy plugin add <git-url> --enable
 ```
 
-本地开发时插件目录为：
-
-```text
-~/.config/omarchy/plugins/local.appimage-manager/
-```
-
-该目录下的文件会被 shell 热重载。复制进去后强制重扫或重启 shell：
+本地开发就把目录放到 `~/.config/omarchy/plugins/local.appimage-manager/`，然后
+重载 shell。目录里的文件会热重载，不过强制重扫一下更保险：
 
 ```bash
 omarchy-shell shell rescanPlugins
 # 或 omarchy restart shell
 ```
 
-服务会把 CLI 放到 `PATH`，并注册桌面集成。验证：
+确认加载成功：
 
 ```bash
 omarchy-shell shell listPlugins | jq '.[] | select(.id=="local.appimage-manager")'
@@ -232,23 +185,17 @@ appimage-manager --help
 # {"handler":1,"associated":1,"privateType":1,"menuRow":1,...}
 ```
 
-> 首次启用插件时，文件夹里已经存在的 AppImage 可能被 Nautilus 缓存为
-> “可执行文件”。重启一次 Files（或重新登录）后双击就会打开安装面板；
-> 之后新下载的文件立即生效。
+有个小坑：启用插件之前就已经在文件夹里的 AppImage，可能被 Nautilus 缓存成
+可执行文件，双击会直接运行。重启一次 Files（或者重新登录）就正常了；之后新下载
+的文件不受影响。
 
-### 使用
+## 使用
 
-#### 双击安装
+在 Files 里双击 `.AppImage`，点「安装」，应用就会出现在菜单和 dock 里。想要
+桌面快捷方式的话，把生成的 `.desktop` 复制到桌面即可。
 
-在 Files 中双击 `.AppImage`，点「安装」。之后应用会出现在应用菜单和 dock。
-生成的 `.desktop` 也可以复制到桌面作为快捷方式。
-
-#### Omarchy 菜单
-
-至少安装了一个 AppImage 时，**移除 → AppImage** 会出现；点它打开管理列表，
-选中应用即可卸载。
-
-#### 面板
+只要装过至少一个 AppImage，Omarchy 菜单里就会多出 **移除 → AppImage**，点开
+就是列表。面板和 IPC 也能直接调用，想跳过列表直接到确认页时比较方便：
 
 ```bash
 omarchy-shell shell summon local.appimage-manager '{}'
@@ -258,10 +205,10 @@ omarchy-shell shell summon local.appimage-manager '{"path":"/path/to/Foo.AppImag
 omarchy-shell shell summon local.appimage-manager '{"slug":"foo"}'
 ```
 
-按键：`↑/↓` 或 `k/j` 选择，`Enter` 卸载选中项，`Esc` 返回或关闭；
-安装确认页可按 `Enter` 安装。
+`↑/↓` 或 `k/j` 移动，`Enter` 卸载选中项，`Esc` 返回或关闭；安装确认页按
+`Enter` 安装。
 
-#### CLI
+不想开窗口的话，CLI 做的是同一件事：
 
 ```bash
 appimage-manager install <路径>          # 复制、提取图标、写启动器
@@ -273,45 +220,35 @@ appimage-manager remove <slug> [--json] [--yes] \
 appimage-manager prune [<slug>] [--yes]  # 清理之前保留的数据
 ```
 
-不带残留参数时 `remove` 会提示并列出将留下的路径；`--keep-residual` 会把
-这些路径写入 `orphans.json`，之后再 `prune`。
+不带残留参数时 `remove` 会先提示，并列出将留下的路径；`--keep-residual` 会
+把这些写进 `orphans.json`，之后再用 `prune` 收尾。
 
-#### IPC
+IPC 支持 `open`、`close`、`toggle`、`list`、`install <路径>`、`remove <slug>`，
+比如 `omarchy-shell local.appimage-manager remove foo`。
 
-```bash
-omarchy-shell local.appimage-manager open
-omarchy-shell local.appimage-manager close
-omarchy-shell local.appimage-manager toggle
-omarchy-shell local.appimage-manager list
-omarchy-shell local.appimage-manager install /path/to/Foo.AppImage
-omarchy-shell local.appimage-manager remove foo
-```
+## 文件都放哪
 
-### 文件位置
+- 包体：`~/.local/share/appimage-manager/apps/`
+- 索引和保留的残留：`~/.local/share/appimage-manager/index.json`、`orphans.json`
+- 图标缓存：`~/.local/share/appimage-manager/icons/`
+- 启动器：`~/.local/share/applications/<slug>.desktop`
+- 主题图标：`~/.local/share/icons/hicolor/256x256/apps/<slug>.<ext>`
+- CLI 软链：`~/.local/bin/appimage-manager`、`~/.local/bin/omarchy-appimage-install`
+- MIME 文件：`~/.local/share/mime/packages/omarchy-appimage.xml`、`~/.local/share/applications/omarchy-appimage-install.desktop`、`~/.config/mimeapps.list`
+- 菜单项：`~/.config/omarchy/extensions/omarchy-menu.jsonc` 里的标记块
 
-| 内容 | 路径 |
-| --- | --- |
-| 托管的 AppImage | `~/.local/share/appimage-manager/apps/` |
-| 索引与保留的残留 | `~/.local/share/appimage-manager/index.json`、`orphans.json` |
-| 图标缓存 | `~/.local/share/appimage-manager/icons/` |
-| 启动器 | `~/.local/share/applications/<slug>.desktop` |
-| 主题图标 | `~/.local/share/icons/hicolor/256x256/apps/<slug>.<ext>` |
-| CLI 软链 | `~/.local/bin/appimage-manager`、`~/.local/bin/omarchy-appimage-install` |
-| MIME 集成 | `~/.local/share/mime/packages/omarchy-appimage.xml`、`~/.local/share/applications/omarchy-appimage-install.desktop`、`~/.config/mimeapps.list` |
-| 菜单项 | `~/.config/omarchy/extensions/omarchy-menu.jsonc` 中的标记块 |
+## 为什么要自建一个 MIME 类型
 
-### 为什么要私有 MIME 类型
+文件管理器靠 `g_content_type_can_be_executable()` 判断双击是不是直接运行。
+shared-mime-info 把 `application/vnd.appimage` 声明成
+`application/x-executable` 的子类，所以带执行位的包体会被直接跑起来，关联根本
+不会被查询。插件用同样的 glob 和 magic，但优先级更高、且不继承可执行类型的
+`application/x-omarchy-appimage`，这样文件管理器就会走关联。不可执行的包体仍然
+沿用标准类型。
 
-文件管理器用 `g_content_type_can_be_executable()` 判断双击是否直接运行程序。
-shared-mime-info 把 `application/vnd.appimage` 声明为
-`application/x-executable` 的子类，所以带执行位的包体会被直接运行，关联根本
-不会被查询。插件注册了 `application/x-omarchy-appimage`：相同的文件名 glob
-和 magic，更高的优先级，但不继承可执行类型，于是文件管理器会走关联。标准
-类型仍然保留关联，用于不可执行的情况。
+## 卸载
 
-### 卸载
-
-只卸载插件，已安装的应用继续可用：
+只卸插件的话，已经装好的 AppImage 照常可用：
 
 ```bash
 ~/.config/omarchy/plugins/local.appimage-manager/scripts/appimage-mime unregister
@@ -319,15 +256,15 @@ omarchy plugin remove local.appimage-manager --yes
 rm -f ~/.local/bin/appimage-manager ~/.local/bin/omarchy-appimage-install
 ```
 
-已安装的包体、启动器、图标和数据目录都会保留。如果希望插件删除后仍能管理
-这些应用，先把 CLI 复制出来：
+包体、启动器、图标和数据目录都会留着。如果插件删了之后还想继续管理它们，先把
+CLI 复制出来：
 
 ```bash
 install -Dm755 ~/.config/omarchy/plugins/local.appimage-manager/lib/appimage-manager \
   ~/.local/bin/appimage-manager
 ```
 
-连应用一起清理：
+连装好的应用一起清掉：
 
 ```bash
 appimage-manager list
@@ -336,9 +273,9 @@ appimage-manager prune --yes
 rm -rf ~/.local/share/appimage-manager
 ```
 
-`appimage-mime unregister` 也会移除 **移除 → AppImage** 菜单项和 MIME 处理器；
-菜单项的守卫会在插件目录消失时自动隐藏它，所以即使忘记注销也不会留下死入口。
+`appimage-mime unregister` 会一并移除菜单项和 MIME 处理器。菜单项带守卫，插件
+目录没了会自动隐藏，所以忘了注销也不会在菜单里留个死入口。
 
-### 许可证
+## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
