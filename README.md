@@ -145,12 +145,18 @@ Everything embedded in a bundle is treated as hostile:
 - `StartupWMClass` is accepted only as a single safe path component. A value
   with `/`, `\`, `..`, a leading `-`, whitespace or control characters is
   discarded rather than used as a directory name.
-- Residual-data paths are canonicalized with `realpath` and kept only when the
-  parent is one of the manager's known roots and the entry is named after this
-  app. Before any recursive delete the path is validated again, so a tampered
-  `index.json` cannot point a removal at an unrelated directory.
-- `unsquashfs` runs under a memory and wall-clock limit, so a malformed image
-  cannot hang the panel or exhaust memory.
+- Residual data is attributed by time, not by name. A candidate is recorded at
+  install only if it did not exist yet, and it is deleted only when its birth
+  time is at or after the install, the parent is one of the manager's known
+  roots, and its own name is this app's slug or validated wmclass. The check
+  runs again immediately before each recursive delete, so a tampered
+  `index.json` cannot redirect a removal — and a bundle that calls itself
+  `nvim` cannot claim your `~/.config/nvim`. If the creation time cannot be
+  read, the directory is reported but left alone.
+- `unsquashfs` runs under a memory cap, a wall-clock limit, and a byte cap on
+  its output (4 MiB for a listing, 64 KiB for an entry, 4 MiB for an icon).
+  Over-limit output is refused rather than truncated, so a crafted image
+  cannot make the manager buffer or write an unbounded amount.
 - An extracted icon is checked against its claimed type before it reaches the
   icon cache.
 
@@ -316,10 +322,14 @@ AppImage 是一段 ELF 桩程序后面拼一个 squashfs 镜像，桩程序就�
 
 - `StartupWMClass` 只在它是单个安全路径分量时才接受。含 `/`、`\`、`..`、
   以 `-` 开头、含空白或控制字符的值直接丢弃，不会当作目录名使用。
-- 残留数据路径会用 `realpath` 规范化，只有父目录属于插件已知根目录、且条目名
-  就是本应用的名字时才保留。每次递归删除前还会再校验一次，所以被篡改的
-  `index.json` 无法把删除指向无关目录。
-- `unsquashfs` 运行在内存和超时限制下，畸形镜像既不能卡住面板也不能吃光内存。
+- 残留数据按**时间**判定归属，而不是按名字。候选目录只在安装时还不存在的情况
+  下才登记；删除时还要求它的创建时间不早于本次安装、父目录属于插件已知根目录、
+  且自身名称就是本应用的 slug 或已校验的 wmclass。每次递归删除前都会再查一次，
+  所以被篡改的 `index.json` 无法把删除指向别处，一个自称 `nvim` 的包体也无法
+  认领你的 `~/.config/nvim`。如果读不到创建时间，只报告、不删除。
+- `unsquashfs` 运行在内存上限、超时限制和输出字节上限之下（列表 4 MiB、条目
+  64 KiB、图标 4 MiB）。超限的输出会被拒绝而不是截断，构造出来的镜像无法让
+  插件缓冲或写出无上限的数据。
 - 提取出来的图标在进入图标缓存前会按声称的类型校验。
 
 ## 为什么要自建一个 MIME 类型

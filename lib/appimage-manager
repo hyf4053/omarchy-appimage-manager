@@ -45,28 +45,54 @@ SQUASHFS_TOOL="${APPIMAGE_MANAGER_UNSQUASHFS:-unsquashfs}"
   || fail "required command not found: unsquashfs (install squashfs-tools)"
 
 # Metadata is read from untrusted archives, so every read is bounded: the
-# parser gets a small memory budget and a wall-clock limit so a malformed or
-# adversarial image cannot hang the panel or exhaust memory.
+# parser gets a small memory budget and a wall-clock limit, and its output is
+# capped in bytes while it streams. A malformed or adversarial image can
+# neither hang the panel nor make it buffer or write an unbounded amount.
 SQUASHFS_MEM="${APPIMAGE_MANAGER_SQUASHFS_MEM:-64M}"
 SQUASHFS_TIMEOUT="${APPIMAGE_MANAGER_SQUASHFS_TIMEOUT:-20}"
+SQUASHFS_LIST_MAX="${APPIMAGE_MANAGER_SQUASHFS_LIST_MAX:-4194304}"   # 4 MiB
+SQUASHFS_ENTRY_MAX="${APPIMAGE_MANAGER_SQUASHFS_ENTRY_MAX:-65536}"   # 64 KiB
+SQUASHFS_ICON_MAX="${APPIMAGE_MANAGER_SQUASHFS_ICON_MAX:-4194304}"   # 4 MiB
+
+# Run the parser and emit at most <max> bytes. The cap is applied as the output
+# streams through `head`, so oversized output is never held in memory; hitting
+# the cap is an error rather than a silent truncation.
+squashfs_capture() {
+  local max="$1"
+  shift
+  [[ -n $squashfs_offset ]] || return 1
+  local tmp rc size
+  tmp=$(mktemp) || return 1
+  timeout "$SQUASHFS_TIMEOUT" "$SQUASHFS_TOOL" \
+    -o "$squashfs_offset" -mem "$SQUASHFS_MEM" "$@" 2>/dev/null \
+    | head -c $((max + 1)) >"$tmp"
+  rc=${PIPESTATUS[0]}
+  size=$(stat -c%s "$tmp" 2>/dev/null || printf '0')
+  if (( size > max )); then
+    rm -f "$tmp"
+    warn "archive output larger than ${max} bytes; refusing to read it"
+    return 1
+  fi
+  if (( rc != 0 )); then
+    rm -f "$tmp"
+    return 1
+  fi
+  cat "$tmp"
+  rm -f "$tmp"
+}
 
 # unsquashfs reads "[OPTIONS] FILESYSTEM [names]", so the archive path has to
 # come before any name after -cat. The two call sites are spelled out rather
 # than sharing one wrapper, to keep that ordering obvious.
 squashfs_list() {
-  local file="$1"
-  [[ -n $squashfs_offset ]] || return 1
-  timeout "$SQUASHFS_TIMEOUT" "$SQUASHFS_TOOL" \
-    -o "$squashfs_offset" -mem "$SQUASHFS_MEM" -l "$file"
+  squashfs_capture "$SQUASHFS_LIST_MAX" -l "$1"
 }
 
 # Read one file out of the archive to stdout. Nothing is extracted to disk and
 # the bundle is never executed.
 squashfs_cat() {
-  local file="$1" name="$2"
-  [[ -n $squashfs_offset ]] || return 1
-  timeout "$SQUASHFS_TIMEOUT" "$SQUASHFS_TOOL" \
-    -o "$squashfs_offset" -mem "$SQUASHFS_MEM" -cat "$file" "$name"
+  local file="$1" name="$2" max="${3:-$SQUASHFS_ENTRY_MAX}"
+  squashfs_capture "$max" -cat "$file" "$name"
 }
 
 # The archive's root-level .desktop entry is the bundle's own identity. Names
@@ -300,7 +326,51 @@ safe_deletable_path() {
   return 1
 }
 
-# Archive names carry versions and architecture suffixes that make poor
+epoch_of() {
+  local stamp="$1"
+  [[ -n $stamp ]] || return 1
+  date -u -d "$stamp" +%s 2>/dev/null || return 1
+}
+
+# A path being safe is not the same as the app owning it: a bundle can call
+# itself "nvim" and thereby name the user's real ~/.config/nvim. Ownership is
+# therefore established by time, not by name:
+#
+#   - install records a candidate only if it did not exist at install time, so
+#     pre-existing user data can never become a candidate;
+#   - at delete time the directory must also have been born at or after the
+#     install, which re-checks the claim even if index.json was tampered with.
+#
+# When the birth time is unavailable the path is reported but left alone: an
+# unverifiable directory is not worth deleting on a guess.
+verified_app_dir() {
+  local raw="$1" installed_epoch="$2"
+  shift 2
+
+  local safe
+  safe=$(safe_deletable_path "$raw" "$@") || return 1
+  [[ -d $safe ]] || return 1
+
+  if ! [[ $installed_epoch =~ ^[0-9]+$ ]] || (( installed_epoch <= 0 )); then
+    warn "no install time recorded for $safe; not deleting it"
+    return 1
+  fi
+
+  local birth
+  birth=$(stat -c %W -- "$safe" 2>/dev/null || printf '0')
+  if ! [[ $birth =~ ^[0-9]+$ ]] || (( birth <= 0 )); then
+    warn "creation time unavailable for $safe; not deleting it"
+    return 1
+  fi
+
+  # Allow a little clock skew between the index write and the mkdir.
+  if (( birth + 2 < installed_epoch )); then
+    warn "refusing to delete $safe: it predates the install"
+    return 1
+  fi
+
+  printf '%s\n' "$safe"
+}
 # launcher ids. The bundle's own Name= is the app's identity, so the slug is
 # derived from it; the filename is only the fallback for a bundle with no entry.
 default_app_name() {
@@ -371,7 +441,7 @@ extract_icon() {
 
   local tmp
   tmp=$(mktemp "$ICON_DIR/.icon.XXXXXX") || return 1
-  if ! squashfs_cat "$bundle" "${found#squashfs-root/}" >"$tmp" 2>/dev/null || [[ ! -s $tmp ]]; then
+  if ! squashfs_cat "$bundle" "${found#squashfs-root/}" "$SQUASHFS_ICON_MAX" >"$tmp" 2>/dev/null || [[ ! -s $tmp ]]; then
     rm -f "$tmp"
     return 1
   fi
@@ -428,7 +498,10 @@ cmd_install() {
     rm -f "$final_bundle"
     fail "no .desktop entry in the bundle: $base"
   fi
-  entry_content=$(squashfs_cat "$final_bundle" "$entry_name" || true)
+  if ! entry_content=$(squashfs_cat "$final_bundle" "$entry_name"); then
+    rm -f "$final_bundle"
+    fail "could not read the .desktop entry from $base"
+  fi
 
   # The bundle's Name= is its identity; the archive filename is only a
   # fallback, since it carries versions and architecture suffixes that make
@@ -499,14 +572,16 @@ cmd_install() {
 
   # Candidate locations the app may create at runtime. Many toolkits derive the
   # directory from the bundle's StartupWMClass rather than from the launcher
-  # name, so both spellings are recorded. Only the slug and the validated
-  # wmclass are accepted as directory names, so even a hostile field cannot
-  # widen where a later delete may reach.
+  # name, so both spellings are considered. A candidate is recorded only when
+  # it does not exist yet: a directory that was already there was not created
+  # by this install, so it is not this app's to delete (a bundle that calls
+  # itself "nvim" must not thereby claim ~/.config/nvim).
   local candidate_dirs candidates_json="[]" candidate
   local -a app_names=("$slug")
   [[ -n $wmclass ]] && app_names+=("$wmclass")
   while IFS= read -r candidate; do
     [[ -n $candidate ]] || continue
+    [[ -e $candidate || -L $candidate ]] && continue
     local safe
     safe=$(safe_deletable_path "$candidate" "${app_names[@]}") || continue
     candidates_json=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$candidates_json")
@@ -587,18 +662,24 @@ cmd_inspect() {
   ensure_dirs
   jq -e --arg s "$slug" '.apps[$s]' "$INDEX" >/dev/null 2>&1 || fail "no installed app '$slug'"
 
-  local candidate_dirs
+  local candidate_dirs installed_epoch
   candidate_dirs=$(jq -c --arg s "$slug" '.apps[$s].candidateDirs // []' "$INDEX")
+  installed_epoch=$(epoch_of "$(jq -r --arg s "$slug" '.apps[$s].installedAt // ""' "$INDEX")" || true)
+  local wmclass
+  wmclass=$(jq -r --arg s "$slug" '.apps[$s].wmclass // ""' "$INDEX")
+  local -a app_names=("$slug")
+  [[ -n $wmclass ]] && app_names+=("$wmclass")
 
-  # Report which candidates exist right now, and how large they are.
+  # Report only the candidates this app can be shown to own: a directory whose
+  # birth predates the install is not offered for deletion.
   local existing_json="[]"
   while IFS= read -r dir; do
     [[ -n $dir ]] || continue
-    if [[ -e $dir ]]; then
-      local bytes
-      bytes=$(du -sb "$dir" 2>/dev/null | cut -f1)
-      existing_json=$(jq -c --arg p "$dir" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$existing_json")
-    fi
+    local safe
+    safe=$(verified_app_dir "$dir" "$installed_epoch" "${app_names[@]}") || continue
+    local bytes
+    bytes=$(du -sb "$safe" 2>/dev/null | cut -f1)
+    existing_json=$(jq -c --arg p "$safe" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$existing_json")
   done < <(jq -r '.[]' <<<"$candidate_dirs")
 
   local tracked_json="[]"
@@ -633,9 +714,10 @@ cmd_remove() {
 
   jq -e --arg s "$slug" '.apps[$s]' "$INDEX" >/dev/null 2>&1 || fail "no installed app '$slug'"
 
-  local name wmclass
+  local name wmclass installed_epoch
   name=$(jq -r --arg s "$slug" '.apps[$s].displayName' "$INDEX")
   wmclass=$(jq -r --arg s "$slug" '.apps[$s].wmclass // ""' "$INDEX")
+  installed_epoch=$(epoch_of "$(jq -r --arg s "$slug" '.apps[$s].installedAt // ""' "$INDEX")" || true)
   local -a app_names=("$slug")
   [[ -n $wmclass ]] && app_names+=("$wmclass")
 
@@ -658,15 +740,14 @@ cmd_remove() {
   update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
   gtk-update-icon-cache -f -t "$USER_ICON_ROOT" >/dev/null 2>&1 || true
 
-  # Residual = what the app itself created, which the manager never wrote.
-  # Every path is re-validated here rather than trusted from the index: the
-  # index is a file on disk and could name anything.
+  # Residual = what the app itself created, which the manager never wrote. A
+  # candidate is only listed when this app can be shown to own it: the path has
+  # to be safe, and the directory has to have been created after the install.
   local residual_json="[]"
   while IFS= read -r dir; do
     [[ -n $dir ]] || continue
     local safe
-    safe=$(safe_deletable_path "$dir" "${app_names[@]}") || continue
-    [[ -e $safe ]] || continue
+    safe=$(verified_app_dir "$dir" "$installed_epoch" "${app_names[@]}") || continue
     local bytes
     bytes=$(du -sb "$safe" 2>/dev/null | cut -f1)
     residual_json=$(jq -c --arg p "$safe" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$residual_json")
@@ -679,23 +760,28 @@ cmd_remove() {
   if (( residual_count > 0 && delete_residual )); then
     while IFS= read -r dir; do
       [[ -n $dir ]] || continue
-      # Validate again immediately before the recursive delete.
+      # Validate ownership again immediately before the recursive delete.
       local safe
-      safe=$(safe_deletable_path "$dir" "${app_names[@]}") || { warn "refusing to delete outside the managed roots: $dir"; continue; }
+      safe=$(verified_app_dir "$dir" "$installed_epoch" "${app_names[@]}") \
+        || { warn "not deleting a directory this app cannot be shown to own: $dir"; continue; }
       rm -rf -- "$safe" 2>/dev/null || true
     done < <(jq -r '.[].path' <<<"$residual_json")
     residual_removed="$residual_json"
   elif (( residual_count > 0 && keep_residual )); then
     # Track the leftovers so `prune` can clean them later without the index.
+    # The install time travels with them, so prune can re-check ownership.
     local now
     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     write_json "$ORPHANS" '
       .orphans[$slug] = {
         name: $name,
         removedAt: $now,
+        installedAt: $installed,
         paths: ((.orphans[$slug].paths // []) + $paths | unique)
       }
-    ' --arg slug "$slug" --arg name "$name" --arg now "$now" --argjson paths "$residual_json"
+    ' --arg slug "$slug" --arg name "$name" --arg now "$now" \
+      --arg installed "$(jq -r --arg s "$slug" '.apps[$s].installedAt // ""' "$INDEX")" \
+      --argjson paths "$residual_json"
   fi
 
   write_json "$INDEX" 'del(.apps[$slug])' --arg slug "$slug"
@@ -765,8 +851,9 @@ cmd_prune() {
 
   jq -e --arg s "$slug" '.orphans[$s]' "$ORPHANS" >/dev/null 2>&1 || fail "nothing tracked for '$slug'"
 
-  local name
+  local name installed_epoch
   name=$(jq -r --arg s "$slug" '.orphans[$s].name' "$ORPHANS")
+  installed_epoch=$(epoch_of "$(jq -r --arg s "$slug" '.orphans[$s].installedAt // ""' "$ORPHANS")" || true)
   if (( ! assume_yes )); then
     read -r -p "Delete the recorded leftovers of $name? [y/N] " reply
     [[ $reply =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
@@ -774,9 +861,9 @@ cmd_prune() {
 
   while IFS= read -r dir; do
     [[ -n $dir ]] || continue
-    [[ -e $dir ]] || continue
     local safe
-    safe=$(safe_deletable_path "$dir" "$slug") || { warn "refusing to delete a path this app does not own: $dir"; continue; }
+    safe=$(verified_app_dir "$dir" "$installed_epoch" "$slug") \
+      || { warn "not deleting a directory this app cannot be shown to own: $dir"; continue; }
     rm -rf -- "$safe" 2>/dev/null || warn "could not remove $dir"
   done < <(jq -r --arg s "$slug" '.orphans[$s].paths[].path' "$ORPHANS")
 
@@ -812,7 +899,9 @@ cmd_adopt() {
   if ! entry_name=$(squashfs_desktop_entry "$source"); then
     fail "no .desktop entry in the bundle: $base"
   fi
-  entry_content=$(squashfs_cat "$source" "$entry_name" || true)
+  if ! entry_content=$(squashfs_cat "$source" "$entry_name"); then
+    fail "could not read the .desktop entry from $base"
+  fi
 
   local display_name comment categories wmclass
   display_name=$(sed -n 's/^Name=//p' <<<"$entry_content" | head -n 1)
@@ -852,12 +941,14 @@ cmd_adopt() {
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
   # Adopted bundles expose no StartupWMClass-derived paths, so only the slug
-  # spellings are candidates, and each is validated like the install path.
+  # spellings are candidates. As with install, a candidate is recorded only
+  # when it does not exist yet, so pre-existing user data is never claimed.
   local adopted_candidates="[]" candidate
   local -a adopted_names=("$slug")
   [[ -n $wmclass ]] && adopted_names+=("$wmclass")
   while IFS= read -r candidate; do
     [[ -n $candidate ]] || continue
+    [[ -e $candidate || -L $candidate ]] && continue
     local safe
     safe=$(safe_deletable_path "$candidate" "${adopted_names[@]}") || continue
     adopted_candidates=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$adopted_candidates")
