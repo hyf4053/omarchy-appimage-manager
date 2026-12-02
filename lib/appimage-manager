@@ -54,7 +54,9 @@ SQUASHFS_TOOL="${APPIMAGE_MANAGER_UNSQUASHFS:-unsquashfs}"
 # roughly 4x that, so the listing cap is set well above it. Desktop entries on
 # real bundles are ~5 KB even with every translation included. Icons in the
 # icon cache are ~20-500 KB.
-SQUASHFS_MEM="${APPIMAGE_MANAGER_SQUASHFS_MEM:-64M}"
+# Memory default matches unsquashfs's own (-mem default is 512 MB). It is
+# passed explicitly so the budget is visible here, and stays overridable.
+SQUASHFS_MEM="${APPIMAGE_MANAGER_SQUASHFS_MEM:-512M}"
 SQUASHFS_TIMEOUT="${APPIMAGE_MANAGER_SQUASHFS_TIMEOUT:-20}"
 SQUASHFS_LIST_MAX="${APPIMAGE_MANAGER_SQUASHFS_LIST_MAX:-16777216}"  # 16 MiB
 SQUASHFS_ENTRY_MAX="${APPIMAGE_MANAGER_SQUASHFS_ENTRY_MAX:-262144}"  # 256 KiB
