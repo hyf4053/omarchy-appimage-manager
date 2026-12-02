@@ -83,6 +83,9 @@ Item {
     root.effectIconSource = ""
     root.effectTarget = Qt.rect(0, 0, 0, 0)
     if (payload.slug) {
+      // Load the list first so the removal page has the display name by the
+      // time it renders, instead of showing an empty placeholder.
+      root.refresh()
       root.requestRemove(String(payload.slug))
       return
     }
@@ -121,6 +124,13 @@ Item {
 
   function requestRemove(slug) {
     root.pendingSlug = slug
+    // Fill the name from the current list straight away so the page never
+    // renders with an empty %1 while inspect is still running.
+    var name = ""
+    for (var i = 0; i < root.apps.length; i++) {
+      if (String(root.apps[i].slug) === String(slug)) { name = String(root.apps[i].name || ""); break }
+    }
+    root.pendingName = name !== "" ? name : String(slug)
     root.view = "confirm-remove"
     root.opened = true
     root.refreshResidual(slug)
@@ -147,6 +157,15 @@ Item {
       var out = parsed.apps
       root.apps = Array.isArray(out) ? out : []
       if (root.selectedIndex >= root.apps.length) root.selectedIndex = Math.max(0, root.apps.length - 1)
+      // A removal page opened straight from a slug has no name until here.
+      if (root.pendingSlug !== "") {
+        for (var i = 0; i < root.apps.length; i++) {
+          if (String(root.apps[i].slug) === String(root.pendingSlug)) {
+            if (root.apps[i].name) root.pendingName = String(root.apps[i].name)
+            break
+          }
+        }
+      }
     } catch (e) {
       root.apps = []
     }
@@ -215,7 +234,7 @@ Item {
     return ""
   }
 
-  function beginRemove(deleteResidual) {
+  function beginRemove(recordResidual) {
     if (root.pendingSlug === "") return
     root.errorText = ""
     // The icon is still on disk until the CLI finishes. Read where the
@@ -234,8 +253,12 @@ Item {
     root.view = "removing"
     root.effectActive = true
     shards.play()
-    removeProcess.command = [root.cliPath, "remove", root.pendingSlug,
-      deleteResidual ? "--delete-residual" : "--keep-residual", "--json", "--yes"]
+    // The app's own files are always removed; data it created is only ever
+    // listed. --keep-residual additionally records that listing so `prune`
+    // can reprint it later.
+    var cmd = [root.cliPath, "remove", root.pendingSlug, "--json", "--yes"]
+    if (recordResidual) cmd.splice(3, 0, "--keep-residual")
+    removeProcess.command = cmd
     removeProcess.running = false
     removeProcess.running = true
   }
@@ -637,6 +660,17 @@ Item {
                 wrapMode: Text.WordWrap
               }
 
+              Text {
+                textFormat: Text.PlainText
+                visible: root.pendingResidual.length > 0
+                text: strings.t("remove.residualNote")
+                color: root.muted
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.caption
+                width: parent.width
+                wrapMode: Text.WordWrap
+              }
+
               Column {
                 visible: root.pendingResidual.length > 0
                 width: parent.width
@@ -777,14 +811,8 @@ Item {
               }
 
               Button {
-                visible: root.view === "confirm-remove" && root.pendingResidual.length > 0
-                text: strings.t("remove.keep")
-                onClicked: root.beginRemove(false)
-              }
-
-              Button {
                 visible: root.view === "confirm-remove"
-                text: root.pendingResidual.length > 0 ? strings.t("remove.deleteAll") : strings.t("remove.confirm")
+                text: strings.t("remove.confirm")
                 bordered: true
                 onClicked: root.beginRemove(true)
               }
@@ -853,11 +881,11 @@ Item {
       return "ok"
     }
 
-    // Debug-only counterpart for removal; the flag says whether to delete the
-    // data the app left behind.
-    function confirmRemove(deleteResidual: string): string {
+    // Counterpart for removal. The flag now only says whether to record the
+    // residual listing in orphans.json; the data itself is never deleted here.
+    function confirmRemove(recordResidual: string): string {
       if (root.view !== "confirm-remove") return "not-confirming"
-      root.beginRemove(deleteResidual === "true" || deleteResidual === "1")
+      root.beginRemove(recordResidual === "true" || recordResidual === "1")
       return "ok"
     }
   }

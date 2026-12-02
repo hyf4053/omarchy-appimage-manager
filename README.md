@@ -109,14 +109,23 @@ appimage-manager install <path>          # copy in, extract icon, write launcher
 appimage-manager adopt <path>            # register a bundle where it already is
 appimage-manager list [--json]
 appimage-manager inspect <slug> --json   # record + current residual data
-appimage-manager remove <slug> [--json] [--yes] \
-    [--delete-residual | --keep-residual]
-appimage-manager prune [<slug>] [--yes]  # clear data kept by an earlier remove
+appimage-manager remove <slug> [--json] [--yes] [--keep-residual]
+appimage-manager delete-data <path>      # delete one path you recognise
+appimage-manager prune [<slug>]          # reprint what an earlier remove recorded
 ```
 
-A plain `remove` prompts and prints what would be left behind.
-`--keep-residual` writes those paths to `orphans.json` so `prune` can finish the
-job later.
+`remove` deletes the launcher, the icon and the bundle — the things the manager
+wrote itself. Data the app created is **listed, never deleted**: a directory
+whose name matches the app is not proof that it belongs to it, and only you can
+tell whether `/home/you/.config/krita` is worth removing. Read the listing and,
+if you recognise a path, remove it explicitly:
+
+```bash
+appimage-manager delete-data ~/.config/krita
+```
+
+`--keep-residual` writes the listing to `orphans.json` so `prune` can show it
+again later; `prune` never deletes either.
 
 IPC: `open`, `close`, `toggle`, `list`, `install <path>`, `remove <slug>`, e.g.
 `omarchy-shell io.github.lucec.appimage-manager remove foo`.
@@ -145,14 +154,14 @@ Everything embedded in a bundle is treated as hostile:
 - `StartupWMClass` is accepted only as a single safe path component. A value
   with `/`, `\`, `..`, a leading `-`, whitespace or control characters is
   discarded rather than used as a directory name.
-- Residual data is attributed by time, not by name. A candidate is recorded at
-  install only if it did not exist yet, and it is deleted only when its birth
-  time is at or after the install, the parent is one of the manager's known
-  roots, and its own name is this app's slug or validated wmclass. The check
-  runs again immediately before each recursive delete, so a tampered
-  `index.json` cannot redirect a removal — and a bundle that calls itself
-  `nvim` cannot claim your `~/.config/nvim`. If the creation time cannot be
-  read, the directory is reported but left alone.
+- Residual data is never deleted automatically. The manager cannot prove that a
+  directory belongs to an app: a bundle can call itself `nvim`, and any
+  unrelated program can create a matching directory after the install, so name
+  plus creation time is a guess, not proof. `remove` therefore deletes only the
+  files it wrote itself (launcher, icon, bundle) and prints everything else as
+  a listing. You read that listing and remove what you recognise with
+  `delete-data`; `prune` only reprints it. Paths are still validated for safety
+  before anything is removed.
 - `unsquashfs` runs under a 512 MB memory budget (its own default), a
   wall-clock limit, and a byte cap on its output (16 MiB for a listing,
   256 KiB for an entry, 8 MiB for an icon). Over-limit output is refused
@@ -202,10 +211,13 @@ To clear out the installed apps too:
 
 ```bash
 appimage-manager list
-appimage-manager remove <slug> --delete-residual --yes   # once per app
-appimage-manager prune --yes
+appimage-manager remove <slug> --yes        # once per app
 rm -rf ~/.local/share/appimage-manager
 ```
+
+Removal deletes the launcher, icon and bundle. Any app data it reports is left
+alone by design; delete what you recognise with `appimage-manager delete-data
+<path>` before dropping the data directory.
 
 `appimage-mime unregister` also drops the menu row and the MIME handler. The row
 has a guard that hides it if the plugin directory is gone, so forgetting to
@@ -293,13 +305,21 @@ appimage-manager install <路径>          # 复制、提取图标、写启动�
 appimage-manager adopt <路径>            # 就地纳管，不移动文件
 appimage-manager list [--json]
 appimage-manager inspect <slug> --json   # 记录 + 当前残留数据
-appimage-manager remove <slug> [--json] [--yes] \
-    [--delete-residual | --keep-residual]
-appimage-manager prune [<slug>] [--yes]  # 清理之前保留的数据
+appimage-manager remove <slug> [--json] [--yes] [--keep-residual]
+appimage-manager delete-data <路径>      # 删除你确认过的一个路径
+appimage-manager prune [<slug>]          # 重新列出之前卸载时记录的数据
 ```
 
-不带残留参数时 `remove` 会先提示，并列出将留下的路径；`--keep-residual` 会
-把这些写进 `orphans.json`，之后再用 `prune` 收尾。
+`remove` 只删管理器自己写的东西：启动器、图标、包体。应用自己创建的数据只会
+**列出，不会删除**——目录名和应用同名并不能证明它就属于这个应用，只有你能判断
+`/home/you/.config/krita` 到底该不该删。看完列表后，确认哪个就删哪个：
+
+```bash
+appimage-manager delete-data ~/.config/krita
+```
+
+`--keep-residual` 会把列表写进 `orphans.json`，之后 `prune` 可以再列一遍，
+`prune` 同样不删除任何东西。
 
 IPC 支持 `open`、`close`、`toggle`、`list`、`install <路径>`、`remove <slug>`，
 比如 `omarchy-shell io.github.lucec.appimage-manager remove foo`。
@@ -326,11 +346,11 @@ AppImage 是一段 ELF 桩程序后面拼一个 squashfs 镜像，桩程序就�
 
 - `StartupWMClass` 只在它是单个安全路径分量时才接受。含 `/`、`\`、`..`、
   以 `-` 开头、含空白或控制字符的值直接丢弃，不会当作目录名使用。
-- 残留数据按**时间**判定归属，而不是按名字。候选目录只在安装时还不存在的情况
-  下才登记；删除时还要求它的创建时间不早于本次安装、父目录属于插件已知根目录、
-  且自身名称就是本应用的 slug 或已校验的 wmclass。每次递归删除前都会再查一次，
-  所以被篡改的 `index.json` 无法把删除指向别处，一个自称 `nvim` 的包体也无法
-  认领你的 `~/.config/nvim`。如果读不到创建时间，只报告、不删除。
+- 残留数据永远不会被自动删除。插件无法证明某个目录属于某个应用：包体可以自称
+  `nvim`，任何无关程序也能在安装之后创建同名目录，所以"名字 + 创建时间"只是猜测，
+  不是证明。因此 `remove` 只删自己写的东西（启动器、图标、包体），其余一律以列表
+  形式打印出来。你看完列表，确认哪个就自己用 `delete-data` 删；`prune` 只重新
+  打印，不删除。删除前仍然会做路径安全校验。
 - `unsquashfs` 运行在 512 MB 内存预算（它自己的默认值）、超时限制和输出字节
   上限之下（列表 16 MiB、条目 256 KiB、图标 8 MiB）。超限的输出会被拒绝而不是
   截断，构造出来的镜像无法让插件缓冲或写出无上限的数据。字节上限不来自任何规范，
@@ -374,10 +394,12 @@ install -Dm755 ~/.config/omarchy/plugins/io.github.lucec.appimage-manager/lib/ap
 
 ```bash
 appimage-manager list
-appimage-manager remove <slug> --delete-residual --yes   # 每个应用执行一次
-appimage-manager prune --yes
+appimage-manager remove <slug> --yes        # 每个应用执行一次
 rm -rf ~/.local/share/appimage-manager
 ```
+
+卸载只删启动器、图标和包体。它列出的应用数据按设计不会动；要清哪些，先确认再
+用 `appimage-manager delete-data <路径>` 删除，最后再删数据目录。
 
 `appimage-mime unregister` 会一并移除菜单项和 MIME 处理器。菜单项带守卫，插件
 目录没了会自动隐藏，所以忘了注销也不会在菜单里留个死入口。

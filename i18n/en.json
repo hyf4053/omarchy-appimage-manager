@@ -16,15 +16,14 @@
   "remove.title": "Remove AppImage",
   "remove.body": "Remove %1 from your app menu?",
   "remove.working": "Removing the app and cleaning up…",
-  "remove.residualIntro": "This app also left %1 items of its own data:",
+  "remove.residualIntro": "This app may have left %1 item(s) of its own data:",
   "remove.confirm": "Remove",
-  "remove.keep": "Remove, keep data",
-  "remove.deleteAll": "Remove everything",
   "remove.success": "%1 has been removed.",
-  "remove.keptNotice": "The data left behind is recorded. Run appimage-manager prune to clean it up later.",
+  "remove.keptNotice": "The data left behind was recorded. Run appimage-manager prune to see the list again.",
   "done.title": "Done",
   "common.cancel": "Cancel",
   "common.close": "Close",
   "error.installFailed": "Install failed.",
-  "error.removeFailed": "Removal failed."
+  "error.removeFailed": "Removal failed.",
+  "remove.residualNote": "These are listed, not deleted. Remove a path you recognise with appimage-manager delete-data."
 }

@@ -334,51 +334,46 @@ safe_deletable_path() {
   return 1
 }
 
-epoch_of() {
-  local stamp="$1"
-  [[ -n $stamp ]] || return 1
-  date -u -d "$stamp" +%s 2>/dev/null || return 1
+# Ownership cannot be inferred from a directory's name or its creation time.
+# A bundle can call itself "nvim", and any unrelated program can create a
+# matching directory after the install; name plus birth time is a guess, not
+# proof. Only two things are ever deleted automatically:
+#
+#   - files the manager itself wrote, recorded in managedFiles and checked
+#     against the store they live in (safe_managed_file), and
+#   - a single path the user names explicitly with `delete-data`, which is
+#     validated for safety and shown back before it is removed.
+#
+# Everything else that an app left behind is reported, never deleted. This is
+# the whole point of the residual listing: it tells you what is there so you
+# can decide, instead of guessing on your behalf.
+candidate_dirs_for() {
+  local slug="$1" wmclass="$2" candidate
+  printf '%s\n' \
+    "$HOME/.config/$slug" "$HOME/.cache/$slug" \
+    "$HOME/.local/share/$slug" "$HOME/.local/state/$slug" \
+    "${wmclass:+$HOME/.config/$wmclass}" "${wmclass:+$HOME/.cache/$wmclass}" \
+    "${wmclass:+$HOME/.local/share/$wmclass}" "${wmclass:+$HOME/.local/state/$wmclass}"
 }
 
-# A path being safe is not the same as the app owning it: a bundle can call
-# itself "nvim" and thereby name the user's real ~/.config/nvim. Ownership is
-# therefore established by time, not by name:
-#
-#   - install records a candidate only if it did not exist at install time, so
-#     pre-existing user data can never become a candidate;
-#   - at delete time the directory must also have been born at or after the
-#     install, which re-checks the claim even if index.json was tampered with.
-#
-# When the birth time is unavailable the path is reported but left alone: an
-# unverifiable directory is not worth deleting on a guess.
-verified_app_dir() {
-  local raw="$1" installed_epoch="$2"
-  shift 2
-
-  local safe
-  safe=$(safe_deletable_path "$raw" "$@") || return 1
-  [[ -d $safe ]] || return 1
-
-  if ! [[ $installed_epoch =~ ^[0-9]+$ ]] || (( installed_epoch <= 0 )); then
-    warn "no install time recorded for $safe; not deleting it"
-    return 1
-  fi
-
-  local birth
-  birth=$(stat -c %W -- "$safe" 2>/dev/null || printf '0')
-  if ! [[ $birth =~ ^[0-9]+$ ]] || (( birth <= 0 )); then
-    warn "creation time unavailable for $safe; not deleting it"
-    return 1
-  fi
-
-  # Allow a little clock skew between the index write and the mkdir.
-  if (( birth + 2 < installed_epoch )); then
-    warn "refusing to delete $safe: it predates the install"
-    return 1
-  fi
-
-  printf '%s\n' "$safe"
+# Report existing candidate directories with their sizes. Nothing here is
+# deleted; each entry is data the app may have created, for the user to read.
+residual_report() {
+  local slug="$1" wmclass="$2" candidate safe bytes out="[]"
+  local -a names=("$slug")
+  [[ -n $wmclass && $wmclass != "$slug" ]] && names+=("$wmclass")
+  while IFS= read -r candidate; do
+    [[ -n $candidate ]] || continue
+    safe=$(safe_deletable_path "$candidate" "${names[@]}") || continue
+    [[ -d $safe ]] || continue
+    bytes=$(du -sb "$safe" 2>/dev/null | cut -f1)
+    out=$(jq -c --arg p "$safe" --argjson b "${bytes:-0}" \
+      'if any(.[]; .path == $p) then . else . + [{path:$p, bytes:$b}] end' <<<"$out")
+  done < <(candidate_dirs_for "$slug" "$wmclass" | sort -u)
+  printf '%s\n' "$out"
 }
+
+# Archive names carry versions and architecture suffixes that make poor
 # launcher ids. The bundle's own Name= is the app's identity, so the slug is
 # derived from it; the filename is only the fallback for a bundle with no entry.
 default_app_name() {
@@ -578,29 +573,21 @@ cmd_install() {
     '[$bundle, $desktop] + (if $icon != "" then [$icon] else [] end)
      + (if $usericon != "" then [$usericon] else [] end)')
 
-  # Candidate locations the app may create at runtime. Many toolkits derive the
-  # directory from the bundle's StartupWMClass rather than from the launcher
-  # name, so both spellings are considered. A candidate is recorded only when
-  # it does not exist yet: a directory that was already there was not created
-  # by this install, so it is not this app's to delete (a bundle that calls
-  # itself "nvim" must not thereby claim ~/.config/nvim).
-  local candidate_dirs candidates_json="[]" candidate
+  # Where the app may keep its own data. Many toolkits derive the directory
+  # from the bundle's StartupWMClass rather than from the launcher name, so
+  # both spellings are listed. These paths are only ever *reported* on removal:
+  # a matching name does not mean the manager may delete what is in there, so
+  # nothing in this list is removed automatically.
+  local data_dirs data_json="[]" candidate
   local -a app_names=("$slug")
   [[ -n $wmclass ]] && app_names+=("$wmclass")
   while IFS= read -r candidate; do
     [[ -n $candidate ]] || continue
-    [[ -e $candidate || -L $candidate ]] && continue
     local safe
     safe=$(safe_deletable_path "$candidate" "${app_names[@]}") || continue
-    candidates_json=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$candidates_json")
-  done < <(
-    printf '%s\n' \
-      "$HOME/.config/$slug" "$HOME/.cache/$slug" \
-      "$HOME/.local/share/$slug" "$HOME/.local/state/$slug" \
-      "${wmclass:+$HOME/.config/$wmclass}" "${wmclass:+$HOME/.cache/$wmclass}" \
-      "${wmclass:+$HOME/.local/share/$wmclass}" "${wmclass:+$HOME/.local/state/$wmclass}"
-  )
-  candidate_dirs="$candidates_json"
+    data_json=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$data_json")
+  done < <(candidate_dirs_for "$slug" "$wmclass")
+  data_dirs="$data_json"
 
   local now
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -619,7 +606,7 @@ cmd_install() {
       categories: $categories,
       installedAt: $now,
       managedFiles: $managed,
-      candidateDirs: $candidates
+      dataDirs: $dataDirs
     }
   ' \
     --arg slug "$slug" \
@@ -634,7 +621,7 @@ cmd_install() {
     --arg categories "$categories" \
     --arg now "$now" \
     --argjson managed "$managed_files" \
-    --argjson candidates "$candidate_dirs"
+    --argjson dataDirs "$data_dirs"
 
   jq -cn --arg slug "$slug" --arg name "$display_name" --arg icon "$icon_path" \
     '{ok:true, slug:$slug, name:$name, icon:$icon}'
@@ -670,49 +657,41 @@ cmd_inspect() {
   ensure_dirs
   jq -e --arg s "$slug" '.apps[$s]' "$INDEX" >/dev/null 2>&1 || fail "no installed app '$slug'"
 
-  local candidate_dirs installed_epoch
-  candidate_dirs=$(jq -c --arg s "$slug" '.apps[$s].candidateDirs // []' "$INDEX")
-  installed_epoch=$(epoch_of "$(jq -r --arg s "$slug" '.apps[$s].installedAt // ""' "$INDEX")" || true)
   local wmclass
   wmclass=$(jq -r --arg s "$slug" '.apps[$s].wmclass // ""' "$INDEX")
-  local -a app_names=("$slug")
-  [[ -n $wmclass ]] && app_names+=("$wmclass")
 
-  # Report only the candidates this app can be shown to own: a directory whose
-  # birth predates the install is not offered for deletion.
-  local existing_json="[]"
-  while IFS= read -r dir; do
-    [[ -n $dir ]] || continue
-    local safe
-    safe=$(verified_app_dir "$dir" "$installed_epoch" "${app_names[@]}") || continue
-    local bytes
-    bytes=$(du -sb "$safe" 2>/dev/null | cut -f1)
-    existing_json=$(jq -c --arg p "$safe" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$existing_json")
-  done < <(jq -r '.[]' <<<"$candidate_dirs")
+  # Report what exists, so the user can see it and decide. Nothing here is
+  # deleted: a directory whose name matches this app is still not provably
+  # this app's data.
+  local residual_json
+  residual_json=$(residual_report "$slug" "$wmclass")
 
   local tracked_json="[]"
   tracked_json=$(jq -c --arg s "$slug" '.orphans[$s].paths // []' "$ORPHANS")
 
   jq -cn \
     --argjson app "$(jq -c --arg s "$slug" '.apps[$s]' "$INDEX")" \
-    --argjson residual "$existing_json" \
+    --argjson residual "$residual_json" \
     --argjson tracked "$tracked_json" \
     '{app:$app, residual:$residual, tracked:$tracked}'
 }
 
-# Removal replay: delete what the manager created, then ask about what the app
-# left behind. --keep-residual records those paths so prune can finish later.
+# Removal replay: delete the files the manager itself wrote, then report what
+# the app left behind. Data the app created is never deleted from here: a
+# matching name is not proof that the manager may remove it. `delete-data`
+# exists for the case where the user has read the listing and decided.
 cmd_remove() {
   local slug="${1:-}"
   shift || true
-  [[ -n $slug ]] || fail "usage: appimage-manager remove <slug> [--json] [--delete-residual] [--keep-residual] [--yes]"
+  [[ -n $slug ]] || fail "usage: appimage-manager remove <slug> [--json] [--keep-residual] [--yes]"
   ensure_dirs
 
-  local json=0 delete_residual=0 keep_residual=0 assume_yes=0
+  local json=0 keep_residual=0 assume_yes=0
   while (( $# > 0 )); do
     case "$1" in
       --json) json=1 ;;
-      --delete-residual) delete_residual=1 ;;
+      --delete-residual)
+        fail "--delete-residual is not supported: the manager cannot prove a directory belongs to this app. Run 'appimage-manager remove $slug', read the listing, then 'appimage-manager delete-data <path>' for a path you recognise." ;;
       --keep-residual) keep_residual=1 ;;
       --yes|-y) assume_yes=1 ;;
       *) fail "unknown option: $1" ;;
@@ -722,10 +701,9 @@ cmd_remove() {
 
   jq -e --arg s "$slug" '.apps[$s]' "$INDEX" >/dev/null 2>&1 || fail "no installed app '$slug'"
 
-  local name wmclass installed_epoch
+  local name wmclass
   name=$(jq -r --arg s "$slug" '.apps[$s].displayName' "$INDEX")
   wmclass=$(jq -r --arg s "$slug" '.apps[$s].wmclass // ""' "$INDEX")
-  installed_epoch=$(epoch_of "$(jq -r --arg s "$slug" '.apps[$s].installedAt // ""' "$INDEX")" || true)
   local -a app_names=("$slug")
   [[ -n $wmclass ]] && app_names+=("$wmclass")
 
@@ -748,36 +726,16 @@ cmd_remove() {
   update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
   gtk-update-icon-cache -f -t "$USER_ICON_ROOT" >/dev/null 2>&1 || true
 
-  # Residual = what the app itself created, which the manager never wrote. A
-  # candidate is only listed when this app can be shown to own it: the path has
-  # to be safe, and the directory has to have been created after the install.
-  local residual_json="[]"
-  while IFS= read -r dir; do
-    [[ -n $dir ]] || continue
-    local safe
-    safe=$(verified_app_dir "$dir" "$installed_epoch" "${app_names[@]}") || continue
-    local bytes
-    bytes=$(du -sb "$safe" 2>/dev/null | cut -f1)
-    residual_json=$(jq -c --arg p "$safe" --argjson b "${bytes:-0}" '. + [{path:$p, bytes:$b}]' <<<"$residual_json")
-  done < <(jq -r --arg s "$slug" '.apps[$s].candidateDirs[]?' "$INDEX")
+  # Report what else is on disk. Not deleted: see the note above cmd_remove.
+  local residual_json
+  residual_json=$(residual_report "$slug" "$wmclass")
 
   local residual_count
   residual_count=$(jq 'length' <<<"$residual_json")
 
-  local residual_removed="[]"
-  if (( residual_count > 0 && delete_residual )); then
-    while IFS= read -r dir; do
-      [[ -n $dir ]] || continue
-      # Validate ownership again immediately before the recursive delete.
-      local safe
-      safe=$(verified_app_dir "$dir" "$installed_epoch" "${app_names[@]}") \
-        || { warn "not deleting a directory this app cannot be shown to own: $dir"; continue; }
-      rm -rf -- "$safe" 2>/dev/null || true
-    done < <(jq -r '.[].path' <<<"$residual_json")
-    residual_removed="$residual_json"
-  elif (( residual_count > 0 && keep_residual )); then
-    # Track the leftovers so `prune` can clean them later without the index.
-    # The install time travels with them, so prune can re-check ownership.
+  if (( residual_count > 0 && keep_residual )); then
+    # Record them so `prune` can describe them later. Prune still refuses to
+    # delete; it only reprints the list.
     local now
     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     write_json "$ORPHANS" '
@@ -801,20 +759,20 @@ cmd_remove() {
       --argjson removed "$(printf '%s\n' "${removed[@]:-}" | jq -R -s 'split("\n") | map(select(length>0))')" \
       --argjson failed "$(printf '%s\n' "${failed[@]:-}" | jq -R -s 'split("\n") | map(select(length>0))')" \
       --argjson residual "$residual_json" \
-      --argjson residualRemoved "$residual_removed" \
       '{ok:true, slug:$slug, name:$name, removed:$removed, failed:$failed,
-        residual:$residual, residualRemoved:$residualRemoved,
-        residualKept: ($residual - $residualRemoved)}'
+        residual:$residual, residualRemoved:[],
+        residualKept:$residual}'
     return 0
   fi
 
   echo "Removed $name."
-  if (( residual_count > 0 && ! delete_residual && ! keep_residual )); then
-    warn "these paths were left behind, run 'appimage-manager prune $slug' to clean them later:"
+  if (( residual_count > 0 )); then
+    warn "this app may have left data behind (not deleted, check before removing):"
     jq -r '.[] | "  \(.path)  (\(.bytes) bytes)"' <<<"$residual_json" >&2
+    warn "remove a path you recognise with: appimage-manager delete-data <path>"
   fi
   if (( residual_count > 0 && keep_residual )); then
-    warn "tracked $residual_count path(s) in $ORPHANS for a later prune"
+    warn "also recorded $residual_count path(s) in $ORPHANS; 'prune' reprints them"
   fi
   if (( ${#failed[@]} > 0 )); then
     warn "could not remove: ${failed[*]}"
@@ -822,7 +780,54 @@ cmd_remove() {
   fi
 }
 
-# Finish cleaning what an earlier removal kept.
+# Remove one path the user names explicitly. This is the only way app data is
+# ever deleted, because it is the only case where ownership is established by
+# someone reading the listing rather than inferred from a name.
+cmd_delete_data() {
+  local assume_yes=0 target=""
+  while (( $# > 0 )); do
+    case "$1" in
+      --yes|-y) assume_yes=1 ;;
+      -*) fail "unknown option: $1" ;;
+      *) target="$1" ;;
+    esac
+    shift
+  done
+  [[ -n $target ]] || fail "usage: appimage-manager delete-data <path> [--yes]"
+
+  local resolved
+  resolved=$(realpath -m -- "$target" 2>/dev/null) || fail "not a usable path: $target"
+  [[ $resolved == "$HOME"/* ]] || fail "refusing to delete outside your home directory: $target"
+
+  # The target has to be a direct child of one of the roots the manager deals
+  # with, so a mistyped path cannot widen the blast radius.
+  local parent="${resolved%/*}" root resolved_root ok=0
+  while IFS= read -r root; do
+    [[ -n $root ]] || continue
+    resolved_root=$(realpath -m -- "$root" 2>/dev/null) || continue
+    if [[ $parent == "$resolved_root" || $parent == "$resolved_root"/* ]]; then
+      ok=1
+      break
+    fi
+  done < <(allowed_parent_roots)
+  (( ok )) || fail "refusing to delete that path: $resolved is not inside a managed root"
+
+  [[ -e $resolved ]] || fail "nothing to delete at: $resolved"
+  local bytes
+  bytes=$(du -sb "$resolved" 2>/dev/null | cut -f1)
+
+  if (( ! assume_yes )); then
+    printf 'Delete %s (%s bytes)? [y/N] ' "$resolved" "${bytes:-0}"
+    read -r reply
+    [[ $reply =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
+  fi
+
+  rm -rf -- "$resolved" || fail "could not remove $resolved"
+  echo "Deleted $resolved."
+}
+
+# Reprint the leftovers an earlier removal recorded. Deletion is deliberately
+# not offered here, for the same reason: the manager cannot prove ownership.
 cmd_prune() {
   local assume_yes=0 want_json=0
   local positional=()
@@ -859,24 +864,22 @@ cmd_prune() {
 
   jq -e --arg s "$slug" '.orphans[$s]' "$ORPHANS" >/dev/null 2>&1 || fail "nothing tracked for '$slug'"
 
-  local name installed_epoch
+  local name
   name=$(jq -r --arg s "$slug" '.orphans[$s].name' "$ORPHANS")
-  installed_epoch=$(epoch_of "$(jq -r --arg s "$slug" '.orphans[$s].installedAt // ""' "$ORPHANS")" || true)
-  if (( ! assume_yes )); then
-    read -r -p "Delete the recorded leftovers of $name? [y/N] " reply
-    [[ $reply =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
+
+  # Describe, do not delete. `delete-data <path>` is how a path is removed,
+  # after the user has read this and recognised it.
+  if (( want_json )); then
+    jq -c --arg s "$slug" '{version:1, slug:$s, name:.orphans[$s].name, paths:.orphans[$s].paths}' "$ORPHANS"
+    return 0
   fi
-
-  while IFS= read -r dir; do
-    [[ -n $dir ]] || continue
-    local safe
-    safe=$(verified_app_dir "$dir" "$installed_epoch" "$slug") \
-      || { warn "not deleting a directory this app cannot be shown to own: $dir"; continue; }
-    rm -rf -- "$safe" 2>/dev/null || warn "could not remove $dir"
-  done < <(jq -r --arg s "$slug" '.orphans[$s].paths[].path' "$ORPHANS")
-
-  write_json "$ORPHANS" 'del(.orphans[$slug])' --arg slug "$slug"
-  echo "Pruned $name."
+  echo "Data recorded for $name. Nothing is deleted automatically:"
+  jq -r --arg s "$slug" '.orphans[$s].paths[] | "  \(.path)  (\(.bytes) bytes)"' "$ORPHANS"
+  echo "Remove one with: appimage-manager delete-data <path>"
+  if (( assume_yes )); then
+    warn "--yes has no effect on prune: it only reports; use delete-data to remove a path"
+  fi
+  return 0
 }
 
 # Bring an AppImage that predates the manager under management without moving
@@ -949,19 +952,19 @@ cmd_adopt() {
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
   # Adopted bundles expose no StartupWMClass-derived paths, so only the slug
-  # spellings are candidates. As with install, a candidate is recorded only
-  # when it does not exist yet, so pre-existing user data is never claimed.
-  local adopted_candidates="[]" candidate
+  # spellings are listed. As with install, these are reported on removal and
+  # never deleted automatically.
+  local data_dirs data_json="[]" candidate
   local -a adopted_names=("$slug")
   [[ -n $wmclass ]] && adopted_names+=("$wmclass")
   while IFS= read -r candidate; do
     [[ -n $candidate ]] || continue
-    [[ -e $candidate || -L $candidate ]] && continue
     local safe
     safe=$(safe_deletable_path "$candidate" "${adopted_names[@]}") || continue
-    adopted_candidates=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$adopted_candidates")
+    data_json=$(jq -c --arg p "$safe" '. + [$p] | unique' <<<"$data_json")
   done < <(printf '%s\n' "$HOME/.config/$slug" "$HOME/.cache/$slug" \
              "$HOME/.local/share/$slug" "$HOME/.local/state/$slug")
+  data_dirs="$data_json"
 
   write_json "$INDEX" '
     .apps[$slug] = {
@@ -969,13 +972,13 @@ cmd_adopt() {
       source: $source, bundle: $source, desktop: $desktop, icon: $icon,
       wmclass: $wmclass, categories: $categories, installedAt: $now, adopted: true,
       managedFiles: [$desktop] + (if $icon != "" then [$icon] else [] end),
-      candidateDirs: $candidates
+      dataDirs: $dataDirs
     }
   ' \
     --arg slug "$slug" --arg name "$name" --arg displayName "$display_name" \
     --arg comment "$comment" --arg source "$source" --arg desktop "$desktop_path" \
     --arg icon "$icon_path" --arg wmclass "$wmclass" --arg categories "$categories" \
-    --arg now "$now" --argjson candidates "$adopted_candidates"
+    --arg now "$now" --argjson dataDirs "$data_dirs"
 
   jq -cn --arg slug "$slug" --arg name "$display_name" '{ok:true, slug:$slug, name:$name, adopted:true}'
 }
@@ -988,10 +991,14 @@ Usage: appimage-manager <command> [args...]
   adopt <path>              Register an AppImage already on disk, without moving it
   list [--json]             List managed AppImages
   inspect <slug> --json     Report the app record and what it left on disk
-  remove <slug> [--json] [--delete-residual|--keep-residual] [--yes]
-                            Remove a managed AppImage; choose what to do with
-                            the data the app created
-  prune [<slug> [--yes]]    List or delete leftovers an earlier removal kept
+  remove <slug> [--json] [--keep-residual] [--yes]
+                            Remove a managed AppImage. Its launcher, icon and
+                            bundle are deleted; data the app created is listed
+                            but never deleted automatically.
+  delete-data <path> [--yes]
+                            Delete one path you recognise, after reading the
+                            listing printed by remove or inspect
+  prune [<slug>]            Reprint the data an earlier removal recorded
 
 USAGE
 }
@@ -1002,6 +1009,7 @@ case "${1:-}" in
   list) shift; cmd_list "$@" ;;
   inspect) shift; cmd_inspect "$@" ;;
   remove) shift; cmd_remove "$@" ;;
+  delete-data) shift; cmd_delete_data "$@" ;;
   prune) shift; cmd_prune "$@" ;;
   -h|--help|help|"") usage ;;
   *) fail "unknown command: $1 (try --help)" ;;

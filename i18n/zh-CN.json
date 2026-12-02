@@ -15,15 +15,14 @@
   "remove.title": "移除 AppImage",
   "remove.body": "把 %1 从应用菜单移除？",
   "remove.working": "正在移除应用并清理…",
-  "remove.residualIntro": "这个应用还留下了 %1 项自己的数据：",
+  "remove.residualIntro": "这个应用可能留下了 %1 项自己的数据：",
   "remove.confirm": "移除",
-  "remove.keep": "移除，保留数据",
-  "remove.deleteAll": "全部删除",
   "remove.success": "%1 已移除。",
-  "remove.keptNotice": "保留的数据已被记录。之后可运行 appimage-manager prune 清理。",
+  "remove.keptNotice": "留下的数据已记录。之后再运行 appimage-manager prune 可以重新查看。",
   "done.title": "完成",
   "common.cancel": "取消",
   "common.close": "关闭",
   "error.installFailed": "安装失败。",
-  "error.removeFailed": "移除失败。"
+  "error.removeFailed": "移除失败。",
+  "remove.residualNote": "这里只是列出，不会删除。确认后可以用 appimage-manager delete-data 删除某个路径。"
 }
