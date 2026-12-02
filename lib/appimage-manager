@@ -48,11 +48,17 @@ SQUASHFS_TOOL="${APPIMAGE_MANAGER_UNSQUASHFS:-unsquashfs}"
 # parser gets a small memory budget and a wall-clock limit, and its output is
 # capped in bytes while it streams. A malformed or adversarial image can
 # neither hang the panel nor make it buffer or write an unbounded amount.
+# There is no spec that fixes these numbers, so they are chosen with headroom
+# over real bundles and are overridable. Measured listings run from a few KB to
+# about 1 MB for Krita (12,920 entries); a large suite such as LibreOffice is
+# roughly 4x that, so the listing cap is set well above it. Desktop entries on
+# real bundles are ~5 KB even with every translation included. Icons in the
+# icon cache are ~20-500 KB.
 SQUASHFS_MEM="${APPIMAGE_MANAGER_SQUASHFS_MEM:-64M}"
 SQUASHFS_TIMEOUT="${APPIMAGE_MANAGER_SQUASHFS_TIMEOUT:-20}"
-SQUASHFS_LIST_MAX="${APPIMAGE_MANAGER_SQUASHFS_LIST_MAX:-4194304}"   # 4 MiB
-SQUASHFS_ENTRY_MAX="${APPIMAGE_MANAGER_SQUASHFS_ENTRY_MAX:-65536}"   # 64 KiB
-SQUASHFS_ICON_MAX="${APPIMAGE_MANAGER_SQUASHFS_ICON_MAX:-4194304}"   # 4 MiB
+SQUASHFS_LIST_MAX="${APPIMAGE_MANAGER_SQUASHFS_LIST_MAX:-16777216}"  # 16 MiB
+SQUASHFS_ENTRY_MAX="${APPIMAGE_MANAGER_SQUASHFS_ENTRY_MAX:-262144}"  # 256 KiB
+SQUASHFS_ICON_MAX="${APPIMAGE_MANAGER_SQUASHFS_ICON_MAX:-8388608}"   # 8 MiB
 
 # Run the parser and emit at most <max> bytes. The cap is applied as the output
 # streams through `head`, so oversized output is never held in memory; hitting

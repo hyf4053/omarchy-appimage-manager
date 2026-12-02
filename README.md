@@ -154,9 +154,12 @@ Everything embedded in a bundle is treated as hostile:
   `nvim` cannot claim your `~/.config/nvim`. If the creation time cannot be
   read, the directory is reported but left alone.
 - `unsquashfs` runs under a memory cap, a wall-clock limit, and a byte cap on
-  its output (4 MiB for a listing, 64 KiB for an entry, 4 MiB for an icon).
+  its output (16 MiB for a listing, 256 KiB for an entry, 8 MiB for an icon).
   Over-limit output is refused rather than truncated, so a crafted image
-  cannot make the manager buffer or write an unbounded amount.
+  cannot make the manager buffer or write an unbounded amount. Those limits
+  are not from any spec — they are sized with headroom over real bundles
+  (Krita's listing is about 1 MB and its entry about 5 KB) and can be changed
+  with the `APPIMAGE_MANAGER_SQUASHFS_*` environment variables.
 - An extracted icon is checked against its claimed type before it reaches the
   icon cache.
 
@@ -327,9 +330,11 @@ AppImage 是一段 ELF 桩程序后面拼一个 squashfs 镜像，桩程序就�
   且自身名称就是本应用的 slug 或已校验的 wmclass。每次递归删除前都会再查一次，
   所以被篡改的 `index.json` 无法把删除指向别处，一个自称 `nvim` 的包体也无法
   认领你的 `~/.config/nvim`。如果读不到创建时间，只报告、不删除。
-- `unsquashfs` 运行在内存上限、超时限制和输出字节上限之下（列表 4 MiB、条目
-  64 KiB、图标 4 MiB）。超限的输出会被拒绝而不是截断，构造出来的镜像无法让
-  插件缓冲或写出无上限的数据。
+- `unsquashfs` 运行在内存上限、超时限制和输出字节上限之下（列表 16 MiB、条目
+  256 KiB、图标 8 MiB）。超限的输出会被拒绝而不是截断，构造出来的镜像无法让
+  插件缓冲或写出无上限的数据。这些数值不来自任何规范，是按真实包体留出余量定的
+  （Krita 的列表约 1 MB、条目约 5 KB），可以通过 `APPIMAGE_MANAGER_SQUASHFS_*`
+  环境变量调整。
 - 提取出来的图标在进入图标缓存前会按声称的类型校验。
 
 ## 为什么要自建一个 MIME 类型
